@@ -13,7 +13,7 @@ const {pull, parseCli} = require('./pull.cjs');
 const {readFeed} = require('./read.cjs');
 const {verifyPair, fingerprint} = require('./verify.cjs');
 const {run} = require('../../run.cjs');
-const {execute} = require('../../execute.cjs');
+const {execute, executeLive} = require('../../execute.cjs');
 
 const root = path.resolve(__dirname, '../..');
 const AS_OF = new Date('2026-12-18T13:00:00.000Z'); // one hour after the fixed snapshot
@@ -22,15 +22,22 @@ const FAST = {timeoutMs: 300, retries: 3, backoffMs: 5, maxWaitMs: 10};
 async function setup(t, {orders = {}, support = {}} = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rkv-feeds-'));
   t.after(() => fs.rmSync(dir, {recursive: true, force: true}));
-  const urls = {};
+  const urls = {}, running = {};
   for (const [name, options] of Object.entries({orders, support})) {
-    const server = mock[name].create(options);
-    urls[name] = (await server.listen(0)).url;
-    t.after(() => server.close());
+    running[name] = mock[name].create(options);
+    urls[name] = (await running[name].listen(0)).url;
   }
+  t.after(() => Promise.all(Object.values(running).map(server => server?.close())));
+  // Replace one system with a differently behaving one at the SAME address,
+  // as if the real system changed between proposal and approval. null stops it.
+  const swap = async (name, options) => {
+    await running[name]?.close();
+    running[name] = options === null ? null : mock[name].create(options);
+    if (running[name]) await running[name].listen(Number(new URL(urls[name]).port));
+  };
   const outDir = path.join(dir, 'input');
   const go = (extra = {}) => pull({ordersUrl: urls.orders, supportUrl: urls.support, outDir, asOf: AS_OF, ...FAST, ...extra});
-  return {dir, urls, outDir, go};
+  return {dir, urls, outDir, go, swap};
 }
 
 test('healthy feeds save the same files as the CSV example and drive the existing approval flow', async t => {
@@ -51,9 +58,13 @@ test('healthy feeds save the same files as the CSV example and drive the existin
   const proposal = path.join(dir, 'proposal'), db = path.join(dir, 'demo.sqlite');
   const summary = run(outDir, proposal);
   assert.deepEqual([summary.hit_rows, summary.customers, summary.selected, summary.exposed_cents], [5, 4, 2, 209325]);
-  assert.throws(() => execute(outDir, proposal, db), /Manager review required/);
-  assert.equal(execute(outDir, proposal, db, '--approve').created, 2);
-  assert.equal(execute(outDir, proposal, db, '--approve').created, 0); // replay makes no duplicates
+  const live = flag => executeLive(outDir, proposal, db, flag, {asOf: AS_OF, ...FAST});
+  await assert.rejects(live(), /Manager review required/);
+  assert.equal(fs.existsSync(db), false);
+  assert.equal((await live('--approve')).created, 2);
+  assert.equal((await live('--approve')).created, 0); // replay makes no duplicates
+  // The plain synchronous path cannot be used to skip the live check.
+  assert.throws(() => execute(outDir, proposal, db, '--approve'), /pulled from live feeds/);
 });
 
 // [scenario, broken feed, problem code, message]
@@ -227,4 +238,86 @@ test('the one-command demo reports a verified run and a blocked run', async () =
   assert.deepEqual([good.ok, good.summary.hit_rows, good.summary.customers, good.tasks.length], [true, 5, 4, 2]);
   assert.deepEqual(await attempt('missing_record', 'orders'),
     {ok: false, code: 'missing_record', message: 'orders incomplete, missing K5'});
+});
+
+// What happens to each system after the proposal is built -> why approval stops.
+for (const [name, feed, after, code, message] of [
+  ['an order disappears', 'orders', {scenario: 'missing_record'}, 'missing_record', /missing K5/],
+  ['an order is reassigned to another customer', 'orders', {scenario: 'misassigned_customer'}, 'content_mismatch', /fingerprint/],
+  ['a new ticket appears in a new snapshot', 'support', {scenario: 'snapshot_change'}, 'snapshot_mismatch', /snap-0002/],
+  ['the support system serves an old snapshot', 'support', {scenario: 'stale'}, 'snapshot_mismatch', /snap-0000/],
+  ['the order system publishes a consistent new export', 'orders', {capturedAt: '2026-12-18T12:30:00.000Z'}, 'source_changed', /orders system has changed.*content_sha256/],
+  ['the order system is down', 'orders', null, 'unreachable', /orders feed unreachable/],
+  ['the support system hangs forever', 'support', {scenario: 'timeout', failTimes: Infinity}, 'timeout', /support feed timeout/]
+]) {
+  test('approval is blocked when ' + name + ' after the proposal', async t => {
+    const {dir, outDir, go, swap} = await setup(t);
+    await go();
+    const proposal = path.join(dir, 'proposal'), db = path.join(dir, 'demo.sqlite');
+    run(outDir, proposal);
+    await swap(feed, after);
+    await assert.rejects(executeLive(outDir, proposal, db, '--approve', {asOf: AS_OF, ...FAST, retries: 1, timeoutMs: 100}),
+      error => error.name === 'FeedProblem' && error.code === code && message.test(error.message));
+    assert.equal(fs.existsSync(db), false, 'no ledger is created');
+    // Putting the original system back makes the same proposal valid again.
+    await swap(feed, {});
+    assert.equal((await executeLive(outDir, proposal, db, '--approve', {asOf: AS_OF, ...FAST})).created, 2);
+  });
+}
+
+test('approval is blocked when the snapshot has aged past the limit, or the saved folder was edited', async t => {
+  const {dir, outDir, go} = await setup(t);
+  await go();
+  const proposal = path.join(dir, 'proposal'), db = path.join(dir, 'demo.sqlite');
+  run(outDir, proposal);
+  const live = options => executeLive(outDir, proposal, db, '--approve', {...FAST, ...options});
+  await assert.rejects(live({asOf: new Date('2026-12-20T12:00:00.000Z')}), {code: 'stale'});
+
+  const sourceFile = path.join(outDir, 'source.json'), original = fs.readFileSync(sourceFile, 'utf8');
+  const edit = change => { const s = JSON.parse(original); change(s); fs.writeFileSync(sourceFile, JSON.stringify(s)); };
+  edit(s => { s.feeds.orders.url = 'https://example.com'; });
+  await assert.rejects(live({asOf: AS_OF}), {code: 'invalid_url'});
+  edit(s => { delete s.feeds.support.content_sha256; });
+  await assert.rejects(live({asOf: AS_OF}), {code: 'invalid_source'});
+  fs.writeFileSync(sourceFile, 'not json');
+  await assert.rejects(live({asOf: AS_OF}), {code: 'invalid_source'});
+  fs.writeFileSync(sourceFile, original);
+
+  // Saved data and proposal edited together so they still agree with each other.
+  const accounts = path.join(outDir, 'accounts.csv');
+  fs.writeFileSync(accounts, fs.readFileSync(accounts, 'utf8').replace('C1,false', 'C1,true'));
+  const edited = path.join(dir, 'edited');
+  run(outDir, edited);
+  await assert.rejects(executeLive(outDir, edited, db, '--approve', {asOf: AS_OF, ...FAST}), {code: 'source_changed', message: /accounts\.csv/});
+  assert.equal(fs.existsSync(db), false);
+});
+
+test('execute.cjs from a terminal rechecks pulled input and still accepts plain CSV input', async t => {
+  const {dir, outDir, urls, swap} = await setup(t, {orders: {capturedAt: 'now'}, support: {capturedAt: 'now'}});
+  await pull({ordersUrl: urls.orders, supportUrl: urls.support, outDir, ...FAST});
+  const proposal = path.join(dir, 'proposal'), db = path.join(dir, 'demo.sqlite');
+  run(outDir, proposal);
+  const cli = (...args) => new Promise(resolve => {
+    const child = spawn(process.execPath, [path.join(root, 'execute.cjs'), ...args], {env: {...process.env, MOCK_FEED_TOKEN: ''}});
+    let stdout = '', stderr = '';
+    child.stdout.on('data', d => { stdout += d; });
+    child.stderr.on('data', d => { stderr += d; });
+    child.on('close', status => resolve({status, stdout, stderr}));
+  });
+  const first = await cli(outDir, proposal, db, '--approve');
+  assert.equal(first.status, 0, first.stderr);
+  assert.equal(JSON.parse(first.stdout).created, 2);
+
+  await swap('support', {capturedAt: 'now', scenario: 'wrong_organization'});
+  const blocked = await cli(outDir, proposal, path.join(dir, 'second.sqlite'), '--approve');
+  assert.equal(blocked.status, 1);
+  assert.match(blocked.stderr, /^Blocked \(wrong_organization\)/m);
+  assert.equal(fs.existsSync(path.join(dir, 'second.sqlite')), false);
+
+  // The original CSV example has no source.json and needs no running feeds.
+  const csvProposal = path.join(dir, 'csv-proposal');
+  run(path.join(root, 'examples/incident'), csvProposal);
+  const csv = await cli(path.join(root, 'examples/incident'), csvProposal, path.join(dir, 'csv.sqlite'), '--approve');
+  assert.equal(csv.status, 0, csv.stderr);
+  assert.equal(JSON.parse(csv.stdout).created, 2);
 });

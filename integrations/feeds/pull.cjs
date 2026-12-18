@@ -30,6 +30,7 @@ async function pull({ordersUrl, supportUrl, outDir, tenant = 'demo', asOf = new 
     'source.json': JSON.stringify({
       verified_as_of: asOf.toISOString(),
       feeds: Object.fromEntries([orders, support].map(({feed, manifest, items}) => [feed, {
+        url: new URL(feed === 'orders' ? ordersUrl : supportUrl).origin, // where to look again before approval
         snapshot_id: manifest.snapshot_id, batch_id: manifest.batch_id, captured_at: manifest.captured_at,
         content_sha256: manifest.content_sha256, records: items.length
       }]))

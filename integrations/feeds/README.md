@@ -48,6 +48,21 @@ node execute.cjs runs/pulled runs/proposal runs/demo.sqlite --approve
 
 The fingerprint is computed in `verify.cjs` independently of the feed's own code, from the recipe in the mock-feeds README.
 
+## Approval looks again
+
+A proposal is built from a saved snapshot, and time passes before someone approves it. When the input folder contains `source.json`, `execute.cjs` reads both systems again from the addresses recorded there, runs every check above again, and requires the snapshot IDs, fingerprints and saved files to be unchanged. Anything else stops with a problem code before the ledger is opened.
+
+| What happened after the proposal | Approval result |
+|---|---|
+| Nothing | Proceeds as before |
+| A record is missing, altered or reassigned | Blocked with the usual code (`missing_record`, `content_mismatch` and so on) |
+| The source published a new, valid snapshot | Blocked: `source_changed`. Pull again and review a new proposal |
+| A system is down or hangs | Blocked: `unreachable` or `timeout` |
+| The snapshot is now older than the limit | Blocked: `stale` |
+| The saved folder was edited | Blocked: `source_changed` |
+
+A folder without `source.json`, such as `examples/incident`, behaves exactly as before and needs no running feeds. In code, use `executeLive(input, proposal, db, flag, options)`. Calling the older synchronous `execute` on a pulled folder is refused.
+
 ## Files
 
 | File | Purpose |
@@ -55,14 +70,15 @@ The fingerprint is computed in `verify.cjs` independently of the feed's own code
 | `read.cjs` | `readFeed(feed, baseUrl, options)`. Networking, retries, paging |
 | `verify.cjs` | `verifyPair(orders, support, options)`. All checks on received data. No networking |
 | `pull.cjs` | `pull({ordersUrl, supportUrl, outDir})` and the command line. Writes `commitments.csv`, `accounts.csv`, `manifest.json` and `source.json` |
+| `recheck.cjs` | `recheck(inputDir, options)`. The second look before approval |
 | `demo.cjs` | Starts both mocks, pulls, runs the engine and prints the outcome |
-| `feeds.test.cjs` | 29 tests |
+| `feeds.test.cjs` | 38 tests |
 
-`source.json` records which snapshot of each system the saved files came from, their fingerprints and the time of verification.
+`source.json` records each system's address, which snapshot the saved files came from, their fingerprints and the time of verification.
 
 ## Limitations
 
-- `execute.cjs` re-reads the saved folder, not the live systems. If a source changes between pull and approval, the saved pair is still internally consistent but no longer current. Pull again before approving, or add a re-pull to the approval step.
+- The re-check and the ledger write are two steps. A source could still change in the instant between them. Closing that needs the destination system to accept a snapshot ID with the write, which is Phase 5 work.
 - The two feeds are read at the same time but are not one transaction. Each is checked against its own snapshot. Nothing proves both snapshots describe the same moment beyond the freshness limit.
 - The whole dataset is held in memory. Fine for thousands of records. Not designed for millions.
 - Only local addresses are accepted. Connecting a real system needs HTTPS, real credentials handling and a reviewed allow-list first.
