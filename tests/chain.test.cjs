@@ -41,7 +41,7 @@ function fixture(t, commitments = orders, customers = accounts) {
 }
 
 test('two exports to exact customer decisions to approved tasks, including replay after restart', t => {
-  const {dir, output, run} = fixture(t);
+  const {dir, input, output, run} = fixture(t);
   const result = run();
   assert.equal(result.status, 0, result.stderr);
   const read = name => JSON.parse(fs.readFileSync(path.join(output, name), 'utf8'));
@@ -60,13 +60,13 @@ test('two exports to exact customer decisions to approved tasks, including repla
   });
 
   const db = path.join(dir, 'demo.sqlite');
-  const args = ['demo/ledger.cjs', db, path.join(output, 'tasks.json')];
-  assert.match(cli(...args).stderr, /Usage: node ledger/);
+  const args = ['execute.cjs', input, output, db];
+  assert.match(cli(...args).stderr, /Manager review required/);
   assert.equal(fs.existsSync(db), false);
   for (const created of [2, 0]) {
     const receipt = cli(...args, '--approve');
     assert.equal(receipt.status, 0, receipt.stderr);
-    assert.deepEqual(JSON.parse(receipt.stdout), {requested: 2, created, existing: 2 - created, verified: 2});
+    assert.deepEqual(JSON.parse(receipt.stdout), {route:'review', requested: 2, created, existing: 2 - created, verified: 2});
   }
   const {DatabaseSync} = require('node:sqlite');
   const connection = new DatabaseSync(db, {readOnly: true});

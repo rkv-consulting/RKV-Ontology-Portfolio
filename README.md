@@ -16,3 +16,19 @@ cat runs/first/tasks.json
 Five orders become late. Four customers are affected. C8 already has a ticket and C1 breaks even. C7 has two newly late orders but gets one task. C9 gets the other. Open [the source files](examples/incident/) and compare the generated evidence with the due times. Choose a new output directory each time.
 
 See [the simulation guide](demo/README.md), [stack](STACK.md) and [research](research/).
+
+## Verify a simulated approval
+
+Run these in the project root after creating the proposal above. The first command should stop for review. The second creates two local tasks. The third verifies them without creating duplicates.
+
+```sh
+node execute.cjs examples/incident runs/first runs/demo.sqlite
+node execute.cjs examples/incident runs/first runs/demo.sqlite --approve
+node execute.cjs examples/incident runs/first runs/demo.sqlite --approve
+```
+
+The rehearsal permits one automatic internal review task if the whole batch costs at most $12. More expensive batches require a simulated manager decision. A zero-task proposal writes nothing. Execute reads both source files again and compares the policy, underlying records and proposed effects. Changing a source or saved task blocks the write. A recorded incident with a changed snapshot requires reconciliation. Use a fresh database for unrelated experiments.
+
+**Scope.** The CLI flag is a teaching aid. It does not prove identity. The demonstration trusts its local operator and assumes stable source files during each invocation. Direct use of the older standalone ledger skips the new preview checks. Use execute.cjs for the full workflow. Ledger schema v2 requires a fresh demo file. No monetary or customer action is taken.
+
+[Build phases and review process](ROADMAP.md) · [Pilot and demo](docs/PILOT.md) · [Test evidence](docs/REVIEW.md)

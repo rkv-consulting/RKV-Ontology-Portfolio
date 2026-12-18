@@ -5,7 +5,7 @@ const {ingest} = require('./integrations/csv/import.cjs');
 const model = require('./demo/core.js');
 const {summary} = require('./demo/lab.cjs');
 
-function run(input,output,sector='commerce',incident='demo-001'){
+function preview(input,sector='commerce',incident='demo-001'){
   const policy = model.defaults(sector);
   if (!/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,79}$/.test(incident)) throw Error('Invalid incident ID');
   const rows = ingest(input,'demo');
@@ -20,6 +20,14 @@ function run(input,output,sector='commerce',incident='demo-001'){
     tasks: {tenant:'demo',incident,tasks},
     evidence: {incident,sector,policy,resource:data.resource,customers:data.impacted}
   };
+  const route = !tasks.length ? 'none' : decision.cost <= 1200 ? 'automatic' : 'review';
+  const fingerprint = require('node:crypto').createHash('sha256')
+    .update(JSON.stringify({rows,results,route,version:1})).digest('hex');
+  return {...results,approval:{sector,incident,route,fingerprint}};
+}
+
+function run(input,output,sector,incident){
+  const results=preview(input,sector,incident);
   fs.mkdirSync(output,{mode:0o700});
   try {
     for(const [name,payload] of Object.entries(results))
@@ -37,4 +45,4 @@ if (require.main===module) {
     console.log(JSON.stringify(run(...args),null,2));
   } catch(error) {console.error(error.message);process.exitCode=1}
 }
-module.exports={run};
+module.exports={run,preview};

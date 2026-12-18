@@ -5,7 +5,7 @@ const path = require('node:path');
 const { DatabaseSync } = require('node:sqlite');
 
 const APP_ID = 0x524b5649; // RKVI
-const VERSION = 1;
+const VERSION = 2;
 const identifier = /^[A-Za-z0-9][A-Za-z0-9_-]{0,119}$/;
 const schema = `
   PRAGMA application_id = ${APP_ID};
@@ -25,6 +25,7 @@ const schema = `
     approved_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
     tenant TEXT NOT NULL CHECK (tenant = 'demo'),
     incident TEXT NOT NULL,
+    snapshot TEXT NOT NULL,
     requested INTEGER NOT NULL,
     created INTEGER NOT NULL,
     existing INTEGER NOT NULL,
@@ -87,7 +88,8 @@ function reserve(file) {
   return null;
 }
 
-function apply(file, payload) {
+function apply(file, payload, snapshot='standalone') {
+  if (snapshot !== 'standalone' && !/^[a-f0-9]{64}$/.test(snapshot)) throw Error('Invalid snapshot');
   check(payload);
   if (typeof file !== 'string' || path.extname(file) !== '.sqlite') {
     throw new Error('Choose a local .sqlite file.');
@@ -110,6 +112,10 @@ function apply(file, payload) {
       VALUES (?,?,?,?,?,?) ON CONFLICT (tenant,incident,customer) DO NOTHING`);
     const read = db.prepare('SELECT owner,count,exposure FROM tasks WHERE tenant=? AND incident=? AND customer=?');
     const { tenant, incident, tasks } = payload;
+    const prior = db.prepare('SELECT snapshot FROM batches WHERE tenant=? AND incident=? LIMIT 1').get(tenant,incident);
+    if (prior && prior.snapshot !== snapshot) {
+      throw Error('Incident evidence changed. Reconcile existing tasks before proceeding.');
+    }
     let created = 0, verified = 0;
     for (const { customer, owner, count, exposure } of tasks) {
       created += insert.run(tenant, incident, customer, owner, count, exposure).changes;
@@ -120,8 +126,8 @@ function apply(file, payload) {
       verified++;
     }
     const requested = tasks.length, existing = requested - created;
-    db.prepare(`INSERT INTO batches (tenant,incident,requested,created,existing,verified)
-                VALUES (?,?,?,?,?,?)`).run(tenant, incident, requested, created, existing, verified);
+    db.prepare(`INSERT INTO batches (tenant,incident,snapshot,requested,created,existing,verified)
+                VALUES (?,?,?,?,?,?,?)`).run(tenant, incident, snapshot, requested, created, existing, verified);
     db.exec('COMMIT');
     committed = true;
     return { requested, created, existing, verified };
