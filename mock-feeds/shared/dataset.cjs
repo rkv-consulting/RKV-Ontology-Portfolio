@@ -39,6 +39,8 @@ function isIsoTimestamp(value) {
 
 // Turn compact tuples into the records each API returns.
 function buildWorld(label, commitments, accounts, capturedAt = CAPTURED_AT) {
+  // "now" trades reproducibility for a snapshot that looks fresh to a real clock.
+  if (capturedAt === 'now') capturedAt = new Date().toISOString();
   if (!isIsoTimestamp(capturedAt)) throw Error('captured-at must look like 2026-12-18T12:00:00.000Z');
   // Each record was "last changed" a little before the snapshot was taken.
   const changedAt = index => new Date(Date.parse(capturedAt) - (index + 1) * 15 * 60000).toISOString();

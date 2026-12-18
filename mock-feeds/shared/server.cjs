@@ -16,9 +16,11 @@ function allowParams(url, allowed) {
 }
 
 // options: feed, scenario, dataset, seed, count, capturedAt, pageSize,
-// failTimes, hangMs (how long a simulated timeout holds the connection), log.
+// failTimes, hangMs (how long a simulated timeout holds the connection), log,
+// token (when set, every data request must send "Authorization: Bearer <token>").
 function createFeedServer(options) {
-  const {feed: name, scenario, pageSize, failTimes, hangMs = 30000, log = () => {}} = options;
+  const {feed: name, scenario, pageSize, failTimes, hangMs = 30000, log = () => {}, token} = options;
+  if (token !== undefined && !/^[\x21-\x7e]{8,200}$/.test(token)) throw Error('token must be 8 to 200 visible characters');
   const world = loadWorld(options);
   const feed = createFeed({feed: name, world, scenario, pageSize, failTimes});
 
@@ -42,6 +44,9 @@ function createFeedServer(options) {
         allowParams(url, []);
         return send(200, {status: 'ok', feed: feed.feed});
       }
+      if (token !== undefined && req.headers.authorization !== 'Bearer ' + token) {
+        return fail(401, 'unauthorized', 'Send the header "Authorization: Bearer <token>"', {'www-authenticate': 'Bearer'});
+      }
       if (url.pathname === '/manifest') {
         allowParams(url, []);
         return send(200, feed.manifest);
@@ -63,6 +68,9 @@ function createFeedServer(options) {
         }
         if (result.fault === 'unavailable') {
           return fail(503, 'temporarily_unavailable', 'Simulated outage. Retry the same request.', {'retry-after': '1'});
+        }
+        if (result.fault === 'rate_limited') {
+          return fail(429, 'rate_limited', 'Simulated rate limit. Wait, then retry the same request.', {'retry-after': '1'});
         }
         return send(200, result.body);
       }
