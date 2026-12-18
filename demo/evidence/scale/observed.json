@@ -1,0 +1,153 @@
+{
+  "total": 607577,
+  "affected": 10019,
+  "rate": 0.01649009096789378,
+  "byCount": [
+    {
+      "period": "2026-06",
+      "entity": "American Airlines",
+      "total": 86464,
+      "affected": 2281
+    },
+    {
+      "period": "2026-06",
+      "entity": "PSA Airlines",
+      "total": 20871,
+      "affected": 1437
+    },
+    {
+      "period": "2026-06",
+      "entity": "Republic Airways",
+      "total": 30929,
+      "affected": 1105
+    },
+    {
+      "period": "2026-06",
+      "entity": "SkyWest Airlines",
+      "total": 73673,
+      "affected": 1035
+    },
+    {
+      "period": "2026-06",
+      "entity": "Delta Air Lines",
+      "total": 90247,
+      "affected": 1009
+    },
+    {
+      "period": "2026-06",
+      "entity": "Envoy Air",
+      "total": 29207,
+      "affected": 993
+    },
+    {
+      "period": "2026-06",
+      "entity": "Southwest Airlines",
+      "total": 120933,
+      "affected": 744
+    },
+    {
+      "period": "2026-06",
+      "entity": "United Airlines",
+      "total": 72791,
+      "affected": 452
+    },
+    {
+      "period": "2026-06",
+      "entity": "Frontier Airlines",
+      "total": 19104,
+      "affected": 382
+    },
+    {
+      "period": "2026-06",
+      "entity": "JetBlue Airways",
+      "total": 20804,
+      "affected": 316
+    },
+    {
+      "period": "2026-06",
+      "entity": "Alaska Airlines",
+      "total": 29891,
+      "affected": 196
+    },
+    {
+      "period": "2026-06",
+      "entity": "Allegiant Air",
+      "total": 12663,
+      "affected": 69
+    }
+  ],
+  "byRate": [
+    {
+      "period": "2026-06",
+      "entity": "PSA Airlines",
+      "total": 20871,
+      "affected": 1437
+    },
+    {
+      "period": "2026-06",
+      "entity": "Republic Airways",
+      "total": 30929,
+      "affected": 1105
+    },
+    {
+      "period": "2026-06",
+      "entity": "Envoy Air",
+      "total": 29207,
+      "affected": 993
+    },
+    {
+      "period": "2026-06",
+      "entity": "American Airlines",
+      "total": 86464,
+      "affected": 2281
+    },
+    {
+      "period": "2026-06",
+      "entity": "Frontier Airlines",
+      "total": 19104,
+      "affected": 382
+    },
+    {
+      "period": "2026-06",
+      "entity": "JetBlue Airways",
+      "total": 20804,
+      "affected": 316
+    },
+    {
+      "period": "2026-06",
+      "entity": "SkyWest Airlines",
+      "total": 73673,
+      "affected": 1035
+    },
+    {
+      "period": "2026-06",
+      "entity": "Delta Air Lines",
+      "total": 90247,
+      "affected": 1009
+    },
+    {
+      "period": "2026-06",
+      "entity": "Alaska Airlines",
+      "total": 29891,
+      "affected": 196
+    },
+    {
+      "period": "2026-06",
+      "entity": "United Airlines",
+      "total": 72791,
+      "affected": 452
+    },
+    {
+      "period": "2026-06",
+      "entity": "Southwest Airlines",
+      "total": 120933,
+      "affected": 744
+    },
+    {
+      "period": "2026-06",
+      "entity": "Allegiant Air",
+      "total": 12663,
+      "affected": 69
+    }
+  ]
+}

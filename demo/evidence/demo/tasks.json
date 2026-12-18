@@ -1,0 +1,156 @@
+{
+  "tenant": "demo",
+  "incident": "commerce-42-10000",
+  "tasks": [
+    {
+      "customer": "C001505",
+      "exposure": 225900,
+      "count": 2,
+      "owner": "Dispatch lead"
+    },
+    {
+      "customer": "C001438",
+      "exposure": 222800,
+      "count": 2,
+      "owner": "Dispatch lead"
+    },
+    {
+      "customer": "C001473",
+      "exposure": 211800,
+      "count": 2,
+      "owner": "Dispatch lead"
+    },
+    {
+      "customer": "C000183",
+      "exposure": 202800,
+      "count": 2,
+      "owner": "Dispatch lead"
+    },
+    {
+      "customer": "C003275",
+      "exposure": 194600,
+      "count": 2,
+      "owner": "Dispatch lead"
+    },
+    {
+      "customer": "C001462",
+      "exposure": 193300,
+      "count": 2,
+      "owner": "Dispatch lead"
+    },
+    {
+      "customer": "C001128",
+      "exposure": 191900,
+      "count": 3,
+      "owner": "Dispatch lead"
+    },
+    {
+      "customer": "C001988",
+      "exposure": 183400,
+      "count": 2,
+      "owner": "Dispatch lead"
+    },
+    {
+      "customer": "C002316",
+      "exposure": 177600,
+      "count": 2,
+      "owner": "Dispatch lead"
+    },
+    {
+      "customer": "C002916",
+      "exposure": 177000,
+      "count": 2,
+      "owner": "Dispatch lead"
+    },
+    {
+      "customer": "C000857",
+      "exposure": 176200,
+      "count": 2,
+      "owner": "Dispatch lead"
+    },
+    {
+      "customer": "C001361",
+      "exposure": 171400,
+      "count": 2,
+      "owner": "Dispatch lead"
+    },
+    {
+      "customer": "C000338",
+      "exposure": 169600,
+      "count": 3,
+      "owner": "Dispatch lead"
+    },
+    {
+      "customer": "C001623",
+      "exposure": 160700,
+      "count": 2,
+      "owner": "Dispatch lead"
+    },
+    {
+      "customer": "C000100",
+      "exposure": 156700,
+      "count": 2,
+      "owner": "Dispatch lead"
+    },
+    {
+      "customer": "C000852",
+      "exposure": 156200,
+      "count": 2,
+      "owner": "Dispatch lead"
+    },
+    {
+      "customer": "C001783",
+      "exposure": 151600,
+      "count": 2,
+      "owner": "Dispatch lead"
+    },
+    {
+      "customer": "C002219",
+      "exposure": 149200,
+      "count": 2,
+      "owner": "Dispatch lead"
+    },
+    {
+      "customer": "C000730",
+      "exposure": 148700,
+      "count": 2,
+      "owner": "Dispatch lead"
+    },
+    {
+      "customer": "C000185",
+      "exposure": 141100,
+      "count": 2,
+      "owner": "Dispatch lead"
+    },
+    {
+      "customer": "C001876",
+      "exposure": 134800,
+      "count": 2,
+      "owner": "Dispatch lead"
+    },
+    {
+      "customer": "C002834",
+      "exposure": 134100,
+      "count": 2,
+      "owner": "Dispatch lead"
+    },
+    {
+      "customer": "C000054",
+      "exposure": 129800,
+      "count": 2,
+      "owner": "Dispatch lead"
+    },
+    {
+      "customer": "C000075",
+      "exposure": 128700,
+      "count": 3,
+      "owner": "Dispatch lead"
+    },
+    {
+      "customer": "C001785",
+      "exposure": 125800,
+      "count": 2,
+      "owner": "Dispatch lead"
+    }
+  ]
+}

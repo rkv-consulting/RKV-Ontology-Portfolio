@@ -1,0 +1,28 @@
+{
+  "synthetic": true,
+  "assumptions": {
+    "hours": 24,
+    "risk": 20,
+    "margin": 40,
+    "recovery": 50,
+    "cost": 12,
+    "capacity": 25
+  },
+  "summary": {
+    "sector": "commerce",
+    "rows": 10000,
+    "delay_hours": 24,
+    "unrelated": 7965,
+    "closed": 398,
+    "already_late": 166,
+    "within_buffer": 858,
+    "hit_rows": 613,
+    "customers": 556,
+    "exposed_cents": 38852800,
+    "expected_loss_cents": 7770560,
+    "existing_tickets": 59,
+    "eligible": 386,
+    "selected": 25,
+    "projected_net_cents": 138628
+  }
+}

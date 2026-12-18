@@ -1,0 +1,40 @@
+'use strict';
+const fs = require('node:fs');
+const path = require('node:path');
+const {ingest} = require('./integrations/csv/import.cjs');
+const model = require('./demo/core.js');
+const {summary} = require('./demo/lab.cjs');
+
+function run(input,output,sector='commerce',incident='demo-001'){
+  const policy = model.defaults(sector);
+  if (!/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,79}$/.test(incident)) throw Error('Invalid incident ID');
+  const rows = ingest(input,'demo');
+  const data = model.analyze(rows,policy.hours);
+  data.sector = sector;
+  const decision = model.plan(data,policy);
+  // The imported files are restricted to a fictional rehearsal. Keep the real-input audit read-only.
+  const tasks = decision.selected.map(({customer,count,exposure})=>
+    ({customer,count,exposure,owner:model.profiles[sector].owner}));
+  const results = {
+    summary: summary(data,policy),
+    tasks: {tenant:'demo',incident,tasks},
+    evidence: {incident,sector,policy,resource:data.resource,customers:data.impacted}
+  };
+  fs.mkdirSync(output,{mode:0o700});
+  try {
+    for(const [name,payload] of Object.entries(results))
+      fs.writeFileSync(path.join(output,name+'.json'),JSON.stringify(payload,null,2)+'\n',{flag:'wx',mode:0o600});
+  } catch(error) {
+    fs.rmSync(output,{recursive:true,force:true});
+    throw error;
+  }
+  return results.summary;
+}
+if (require.main===module) {
+  try {
+    const args=process.argv.slice(2);
+    if(args.length<2||args.length>4)throw Error('Usage: node run.cjs INPUT_DIR NEW_OUTPUT_DIR [sector] [incident]');
+    console.log(JSON.stringify(run(...args),null,2));
+  } catch(error) {console.error(error.message);process.exitCode=1}
+}
+module.exports={run};

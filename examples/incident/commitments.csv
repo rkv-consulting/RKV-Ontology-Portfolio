@@ -1,0 +1,10 @@
+tenant,id,customer,resource,planned,due,amount,state
+demo,K1,C7,R1,10,10,12011,open
+demo,K2,C8,R1,10,33,100000,open
+demo,K3,C9,R1,10,11,46325,open
+demo,K4,C1,R1,10,32,30000,open
+demo,K5,C7,R1,10,13,20989,open
+demo,K6,C7,R1,10,34,99001,open
+demo,K7,C9,R1,10,9,99002,open
+demo,K8,C9,R1,10,11,99003,cancelled
+demo,K9,C7,R2,10,11,99004,open

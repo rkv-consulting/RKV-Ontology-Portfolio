@@ -1,0 +1,85 @@
+{
+  "limit": 240,
+  "above": 7,
+  "at": 1,
+  "below": 61,
+  "exceeded": [
+    {
+      "flight_date": "2026-06-30",
+      "marketing_carrier": "ALLEGIANT",
+      "operating_carrier": "ALLEGIANT",
+      "flight_number": "2879",
+      "origin": "SFB",
+      "destination": "DSM",
+      "delay_airport": "SFB",
+      "delay_minutes": 287,
+      "source_page": "35"
+    },
+    {
+      "flight_date": "2026-06-14",
+      "marketing_carrier": "UNITED",
+      "operating_carrier": "UNITED",
+      "flight_number": "1819",
+      "origin": "PHL",
+      "destination": "ORD",
+      "delay_airport": "PHL",
+      "delay_minutes": 258,
+      "source_page": "35"
+    },
+    {
+      "flight_date": "2026-06-07",
+      "marketing_carrier": "AMERICAN",
+      "operating_carrier": "PSA",
+      "flight_number": "5125",
+      "origin": "DAY",
+      "destination": "DFW",
+      "delay_airport": "SHV",
+      "delay_minutes": 256,
+      "source_page": "35"
+    },
+    {
+      "flight_date": "2026-06-11",
+      "marketing_carrier": "UNITED",
+      "operating_carrier": "REPUBLIC",
+      "flight_number": "3585",
+      "origin": "IAD",
+      "destination": "IND",
+      "delay_airport": "IAD",
+      "delay_minutes": 256,
+      "source_page": "35"
+    },
+    {
+      "flight_date": "2026-06-18",
+      "marketing_carrier": "AMERICAN",
+      "operating_carrier": "AMERICAN",
+      "flight_number": "1258",
+      "origin": "CLT",
+      "destination": "SAT",
+      "delay_airport": "CLT",
+      "delay_minutes": 252,
+      "source_page": "35"
+    },
+    {
+      "flight_date": "2026-06-02",
+      "marketing_carrier": "UNITED",
+      "operating_carrier": "UNITED",
+      "flight_number": "2095",
+      "origin": "BWI",
+      "destination": "IAH",
+      "delay_airport": "AUS",
+      "delay_minutes": 251,
+      "source_page": "35"
+    },
+    {
+      "flight_date": "2026-06-18",
+      "marketing_carrier": "AMERICAN",
+      "operating_carrier": "AMERICAN",
+      "flight_number": "1775",
+      "origin": "CLT",
+      "destination": "SDF",
+      "delay_airport": "CLT",
+      "delay_minutes": 243,
+      "source_page": "35"
+    }
+  ]
+}

@@ -1,0 +1,11 @@
+.env*
+!.env.example
+*.sqlite*
+node_modules/
+.venv/
+__pycache__/
+.DS_Store
+client-data/
+runs/
+demo/evidence/demo/input.json
+demo/evidence/demo/affected.json

@@ -1,0 +1,25 @@
+✔ only new deadline breaches count, including multiple items for a single customer (0.9595ms)
+✔ capacity, stable ties, existing tickets, zero impact and exact break-even (0.18825ms)
+✔ audited imports fail closed for duplicate IDs, mixed tenants, bad dollars and conflicting tickets (2.943666ms)
+✔ policy values are bounded, whole and consistent with the evaluated delay (0.228459ms)
+✔ seeded reference agrees on exact impacted items, customers and dollars across sectors (10.266084ms)
+✔ 10,000-item commerce simulation round-trips through CLI audit without authorizing real tasks (86.692208ms)
+✔ DOT fixture checks the aggregate denominator, rankings, record uniqueness and period (0.537625ms)
+(node:71181) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+(Use `node --trace-warnings ...` to show where the warning was created)
+✔ identical replays and repeated input rows verify against one task per incident (3.298375ms)
+✔ late conflict rolls back earlier inserts and leaves no success log (2.48575ms)
+✔ refuse implicit approval, unsafe values, other tenants and missing tasks (0.985417ms)
+✔ refuse unrelated files, databases and symbolic links without altering them (1.4945ms)
+✔ CLI requires separate approval and a fresh process sees the persisted task (97.547875ms)
+✔ built report boots, changes assumptions, paginates and verifies replay in a minimal DOM (53.08775ms)
+✔ airline and record-level exercises, ranking and strict deadline (10.288791ms)
+✔ public record sample reconciles to the recorded facts (1.353125ms)
+ℹ tests 15
+ℹ suites 0
+ℹ pass 15
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 136.46825
