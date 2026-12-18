@@ -1,0 +1,67 @@
+{
+  "node": "v24.24.0",
+  "platform": "linux",
+  "arch": "x64",
+  "seed": 42,
+  "limit": 100,
+  "capturedAt": "2026-12-17T09:00:00.000Z",
+  "scope": "Three fresh processes per size. Time covers one loopback HTTP preview including both feeds, validation and scoring. Excludes setup, control generation, result checks, storage and actions.",
+  "memory": "Peak process RSS in KiB through preview, including Node, setup, both mock servers and client.",
+  "verification": "All affected counts and exposures matched a separate raw timestamp calculation on the same synthetic data.",
+  "results": [
+    {
+      "orders": 250,
+      "medianMs": 59.75,
+      "runs": [
+        {
+          "ms": 62.43,
+          "requests": 8,
+          "peakRssKiB": 56548,
+          "lateOrders": 17,
+          "exposedCents": 1008100
+        },
+        {
+          "ms": 58.4,
+          "requests": 8,
+          "peakRssKiB": 58688,
+          "lateOrders": 17,
+          "exposedCents": 1008100
+        },
+        {
+          "ms": 59.75,
+          "requests": 8,
+          "peakRssKiB": 64276,
+          "lateOrders": 17,
+          "exposedCents": 1008100
+        }
+      ]
+    },
+    {
+      "orders": 10000,
+      "medianMs": 414.75,
+      "runs": [
+        {
+          "ms": 429.54,
+          "requests": 138,
+          "peakRssKiB": 132716,
+          "lateOrders": 613,
+          "exposedCents": 38852800
+        },
+        {
+          "ms": 335.35,
+          "requests": 138,
+          "peakRssKiB": 138952,
+          "lateOrders": 613,
+          "exposedCents": 38852800
+        },
+        {
+          "ms": 414.75,
+          "requests": 138,
+          "peakRssKiB": 149552,
+          "lateOrders": 613,
+          "exposedCents": 38852800
+        }
+      ]
+    }
+  ]
+}

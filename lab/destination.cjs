@@ -1,0 +1,74 @@
+'use strict';
+// A deliberately separate database simulates the receiving ticket system.
+// Each successful insert commits here even if the caller never gets a response.
+const {DatabaseSync} = require('node:sqlite');
+const {isDeepStrictEqual} = require('node:util');
+
+function validateKey(key) {
+  if (typeof key !== 'string' || !key.trim() || key.includes('\0') || !key.isWellFormed())
+    throw Error('Invalid ticket key');
+}
+
+class SandboxDesk {
+  #db;
+  #insert;
+  #select;
+
+  constructor(filename) {
+    this.#db = new DatabaseSync(filename, {timeout: 5000});
+    try {
+      this.#db.exec(`
+        PRAGMA trusted_schema=OFF;
+        CREATE TABLE IF NOT EXISTS sandbox_tickets (
+          id INTEGER PRIMARY KEY,
+          action_key TEXT NOT NULL UNIQUE,
+          body TEXT NOT NULL CHECK (
+            json_valid(body) AND json_extract(body, '$.tenant') IS 'demo'
+            AND json_extract(body, '$.kind') IS 'internal_review'
+          )
+        ) STRICT;
+      `);
+      this.#insert = this.#db.prepare(`
+        INSERT INTO sandbox_tickets(action_key, body) VALUES (?, ?)
+        ON CONFLICT(action_key) DO NOTHING
+      `);
+      this.#select = this.#db.prepare('SELECT id, body FROM sandbox_tickets WHERE action_key = ?');
+    } catch (error) {
+      this.#db.close();
+      throw error;
+    }
+  }
+
+  create(key, payload) {
+    validateKey(key);
+    if (payload?.tenant !== 'demo') throw Error('Wrong tenant for sandbox desk');
+    if (payload.kind !== 'internal_review') throw Error('Invalid ticket kind');
+    const body = JSON.stringify(payload);
+    if (!body || !isDeepStrictEqual(JSON.parse(body), payload))
+      throw Error('Ticket payload must be plain JSON');
+
+    // The unique key arbitrates simultaneous inserts across workers. A retry
+    // can read the original ticket but cannot change its terms.
+    this.#insert.run(key, body);
+    const ticket = this.lookup(key);
+    if (!ticket || !isDeepStrictEqual(ticket.payload, payload))
+      throw Error('Ticket conflict: different payload for the same key');
+    return ticket;
+  }
+
+  lookup(key) {
+    validateKey(key);
+    const row = this.#select.get(key);
+    return row ? {id: 'SD-' + row.id, key, payload: JSON.parse(row.body)} : null;
+  }
+
+  count() {
+    return this.#db.prepare('SELECT count(*) AS n FROM sandbox_tickets').get().n;
+  }
+
+  close() {
+    this.#db.close();
+  }
+}
+
+module.exports = {SandboxDesk};
