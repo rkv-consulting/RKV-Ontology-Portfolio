@@ -13,8 +13,10 @@ support system -+     (network)    (checks)      (save)       (files)    (propos
 From the repository root. Runs every test, then the full path on healthy feeds, then every failure in turn.
 
 ```sh
-node --test && node integrations/feeds/demo.cjs all
+node --test && node integrations/feeds/demo.cjs all && node integrations/feeds/demo.cjs approval
 ```
+
+The last part walks through approval: a proposal that needs a manager, the approval, a replay that creates nothing new, and an approval blocked because the support system changed in between.
 
 ## Against running servers
 
@@ -26,7 +28,7 @@ node run.cjs runs/pulled runs/proposal
 node execute.cjs runs/pulled runs/proposal runs/demo.sqlite --approve
 ```
 
-`pull.cjs` options: `--as-of TIME` sets the clock used for the freshness check (default: now) and `--max-age-hours N` sets the limit (default: 24). A token, if the feeds require one, is read from the `MOCK_FEED_TOKEN` environment variable.
+`pull.cjs` options: `--as-of TIME` sets the clock used for the freshness check (default: now), `--max-age-hours N` sets the age limit (default: 24), `--max-skew-minutes N` sets how far apart the two snapshots may be (default: 60) and `--page-size N` asks for up to 100 records per request. A token, if the feeds require one, is read from the `MOCK_FEED_TOKEN` environment variable.
 
 ## What is checked, in order
 
@@ -34,7 +36,7 @@ node execute.cjs runs/pulled runs/proposal runs/demo.sqlite --approve
 |---|---|---|
 | Address | URL is plain HTTP on this computer | `invalid_url` |
 | Manifest | All fields present. Count equals the ID list. No repeated IDs | `invalid_manifest` |
-| Each request | Timeout, then up to three retries on the same URL for timeouts, dropped connections, 503 and 429 | `timeout`, `unreachable`, `unavailable`, `rate_limited` |
+| Each request | Timeout, then up to three retries on the same URL for timeouts, dropped connections, 429, 502, 503 and 504 | `timeout`, `unreachable`, `unavailable`, `rate_limited` |
 | Each request | Wrong token is final. Not retried | `unauthorized` |
 | Each page | Correct shape, not empty | `invalid_page`, `invalid_response` |
 | Each page | Same `snapshot_id` and `batch_id` as the manifest | `snapshot_mismatch` |
@@ -43,10 +45,13 @@ node execute.cjs runs/pulled runs/proposal runs/demo.sqlite --approve
 | Both feeds | Tenant matches. Every promised ID arrived. Nothing extra | `wrong_tenant`, `missing_record`, `unexpected_record`, `count_mismatch` |
 | Accounts | `organization_id` equals the tenant. Known ticket status | `wrong_organization`, `invalid_record` |
 | Orders | Customer exists in the support feed. Whole USD cents. Known status. Times are whole hours from the origin | `missing_account`, `invalid_record` |
-| Both feeds | Recomputed fingerprint equals `content_sha256` | `content_mismatch` |
+| Both feeds | Each record's recomputed fingerprint equals its entry in `expected_checksums`, so the message names the record. Then the whole set equals `content_sha256` | `content_mismatch` |
 | Both feeds | `captured_at` is not older than the limit and not in the future | `stale`, `clock_mismatch` |
+| Both feeds | The two `captured_at` times are within the skew limit of each other | `snapshot_skew` |
 
-The fingerprint is computed in `verify.cjs` independently of the feed's own code, from the recipe in the mock-feeds README.
+The fingerprints are computed in `verify.cjs` independently of the feed's own code, from the recipes in the mock-feeds README.
+
+When the input folder came from a pull, `run.cjs` copies each system's snapshot ID, batch ID, capture time and fingerprint into `evidence.json` under `source`. Every proposal therefore names the exact data it was built from, and that record is covered by the proposal fingerprint.
 
 ## Approval looks again
 
@@ -72,14 +77,14 @@ A folder without `source.json`, such as `examples/incident`, behaves exactly as 
 | `pull.cjs` | `pull({ordersUrl, supportUrl, outDir})` and the command line. Writes `commitments.csv`, `accounts.csv`, `manifest.json` and `source.json` |
 | `recheck.cjs` | `recheck(inputDir, options)`. The second look before approval |
 | `demo.cjs` | Starts both mocks, pulls, runs the engine and prints the outcome |
-| `feeds.test.cjs` | 38 tests |
+| `feeds.test.cjs` | 42 tests |
 
 `source.json` records each system's address, which snapshot the saved files came from, their fingerprints and the time of verification.
 
 ## Limitations
 
 - The re-check and the ledger write are two steps. A source could still change in the instant between them. Closing that needs the destination system to accept a snapshot ID with the write, which is Phase 5 work.
-- The two feeds are read at the same time but are not one transaction. Each is checked against its own snapshot. Nothing proves both snapshots describe the same moment beyond the freshness limit.
-- The whole dataset is held in memory. Fine for thousands of records. Not designed for millions.
+- The two feeds are not one transaction. Each is checked against its own snapshot, and the skew limit only bounds how far apart they were captured. A change inside that window in one system is not visible.
+- The whole dataset is held in memory. Tested with 2,000 orders through the full pipeline. Not designed for millions.
 - Only local addresses are accepted. Connecting a real system needs HTTPS, real credentials handling and a reviewed allow-list first.
 - Nothing is stored in PostgreSQL yet. The saved folder is the only persistence.

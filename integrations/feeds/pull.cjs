@@ -10,7 +10,7 @@ const path = require('node:path');
 const {readFeed, FeedProblem, isIso} = require('./read.cjs');
 const {verifyPair} = require('./verify.cjs');
 
-async function pull({ordersUrl, supportUrl, outDir, tenant = 'demo', asOf = new Date(), maxAgeHours = 24, ...readOptions}) {
+async function pull({ordersUrl, supportUrl, outDir, tenant = 'demo', asOf = new Date(), maxAgeHours = 24, maxSkewMinutes = 60, ...readOptions}) {
   if (typeof outDir !== 'string' || !outDir) throw Error('Choose an output folder');
   if (fs.existsSync(outDir)) throw Error('Choose a new output folder. ' + outDir + ' already exists.');
   // The two systems are independent, so read them at the same time.
@@ -18,7 +18,7 @@ async function pull({ordersUrl, supportUrl, outDir, tenant = 'demo', asOf = new 
     readFeed('orders', ordersUrl, readOptions),
     readFeed('support', supportUrl, readOptions)
   ]);
-  const {rows, accounts} = verifyPair(orders, support, {tenant, asOf, maxAgeHours});
+  const {rows, accounts} = verifyPair(orders, support, {tenant, asOf, maxAgeHours, maxSkewMinutes});
 
   const files = {
     'commitments.csv': ['tenant,id,customer,resource,planned,due,amount,state',
@@ -56,10 +56,16 @@ function parseCli(args) {
     } else if (args[i] === '--max-age-hours') {
       options.maxAgeHours = Number(args[++i]);
       if (!(options.maxAgeHours > 0)) throw Error('--max-age-hours must be a positive number');
+    } else if (args[i] === '--max-skew-minutes') {
+      options.maxSkewMinutes = Number(args[++i]);
+      if (!(options.maxSkewMinutes >= 0)) throw Error('--max-skew-minutes must be zero or more');
+    } else if (args[i] === '--page-size') {
+      options.pageSize = Number(args[++i]);
+      if (!(Number.isSafeInteger(options.pageSize) && options.pageSize >= 1 && options.pageSize <= 100)) throw Error('--page-size must be a whole number from 1 to 100');
     } else if (args[i].startsWith('--')) throw Error('Unknown option ' + args[i]);
     else positional.push(args[i]);
   }
-  if (positional.length !== 3) throw Error('Usage: node integrations/feeds/pull.cjs ORDERS_URL SUPPORT_URL NEW_DIR [--as-of TIME] [--max-age-hours N]');
+  if (positional.length !== 3) throw Error('Usage: node integrations/feeds/pull.cjs ORDERS_URL SUPPORT_URL NEW_DIR [--as-of TIME] [--max-age-hours N] [--max-skew-minutes N] [--page-size N]');
   const [ordersUrl, supportUrl, outDir] = positional;
   return {ordersUrl, supportUrl, outDir, ...options};
 }

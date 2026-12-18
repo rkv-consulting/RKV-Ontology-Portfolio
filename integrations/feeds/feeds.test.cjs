@@ -57,6 +57,11 @@ test('healthy feeds save the same files as the CSV example and drive the existin
 
   const proposal = path.join(dir, 'proposal'), db = path.join(dir, 'demo.sqlite');
   const summary = run(outDir, proposal);
+  // The proposal's evidence names the exact snapshot of each system it used.
+  const evidence = JSON.parse(fs.readFileSync(path.join(proposal, 'evidence.json'), 'utf8'));
+  assert.deepEqual(evidence.source.orders, {snapshot_id: 'orders-incident-snap-0001', batch_id: 'orders-incident-batch-0001',
+    captured_at: '2026-12-18T12:00:00.000Z', content_sha256: source.feeds.orders.content_sha256});
+  assert.equal(evidence.source.support.snapshot_id, 'support-incident-snap-0001');
   assert.deepEqual([summary.hit_rows, summary.customers, summary.selected, summary.exposed_cents], [5, 4, 2, 209325]);
   const live = flag => executeLive(outDir, proposal, db, flag, {asOf: AS_OF, ...FAST});
   await assert.rejects(live(), /Manager review required/);
@@ -78,7 +83,7 @@ for (const [scenario, feed, code, message] of [
   ['duplicate_record', 'support', 'duplicate_record', /C1 more than once/],
   ['unknown_customer', 'orders', 'missing_account', /K5 refers to customer C404/],
   ['unknown_customer', 'support', 'missing_record', /missing C7/],
-  ['misassigned_customer', 'orders', 'content_mismatch', /orders records do not match the manifest fingerprint/],
+  ['misassigned_customer', 'orders', 'content_mismatch', /orders record K3 does not match the manifest fingerprint/],
   ['wrong_organization', 'support', 'wrong_organization', /C7 belongs to other-org/],
   ['stale', 'orders', 'snapshot_mismatch', /snap-0000/],
   ['stale', 'support', 'snapshot_mismatch', /snap-0000/],
@@ -158,7 +163,7 @@ async function fake(t, respond) {
 }
 const manifest = (extra = {}) => ({feed: 'orders', tenant: 'demo', snapshot_id: 's1', batch_id: 'b1',
   captured_at: '2026-12-18T12:00:00.000Z', time_origin: '2026-12-17T00:00:00.000Z',
-  expected_count: 1, expected_ids: ['A'], content_sha256: 'a'.repeat(64), ...extra});
+  expected_count: 1, expected_ids: ['A'], content_sha256: 'a'.repeat(64), expected_checksums: {A: 'b'.repeat(64)}, ...extra});
 const page = (extra = {}) => ({feed: 'orders', snapshot_id: 's1', batch_id: 'b1', items: [{order_id: 'A'}], next_cursor: null, ...extra});
 
 test('malformed answers from a source are refused', async t => {
@@ -168,6 +173,8 @@ test('malformed answers from a source are refused', async t => {
     ['count contradicts ID list', manifest({expected_count: 2}), page(), 'invalid_manifest'],
     ['repeated manifest ID', manifest({expected_count: 2, expected_ids: ['A', 'A']}), page(), 'invalid_manifest'],
     ['no fingerprint', manifest({content_sha256: undefined}), page(), 'invalid_manifest'],
+    ['no per-record fingerprints', manifest({expected_checksums: undefined}), page(), 'invalid_manifest'],
+    ['fingerprint for the wrong record', manifest({expected_checksums: {B: 'b'.repeat(64)}}), page(), 'invalid_manifest'],
     ['bad capture time', manifest({captured_at: 'today'}), page(), 'invalid_manifest'],
     ['empty page', manifest(), page({items: []}), 'invalid_page'],
     ['page without cursor field', manifest(), page({next_cursor: undefined}), 'invalid_page'],
@@ -188,6 +195,8 @@ test('record-level checks catch values the manifest IDs cannot', async t => {
   assert.equal(check(...await fresh()).rows.length, 9);
   for (const [change, code] of [
     [([o]) => { o.items[0].amount_cents += 1; }, 'content_mismatch'],
+    [([o]) => { o.items[0].extra_field = 'added'; }, 'content_mismatch'],
+    [([o]) => { o.items[3].updated_at = '2026-12-18T12:30:00.000Z'; }, 'content_mismatch'],
     [([o]) => { o.items[0].amount_cents = 120.5; }, 'invalid_record'],
     [([o]) => { o.items[0].currency = 'EUR'; }, 'invalid_record'],
     [([o]) => { o.items[0].status = 'shipped'; }, 'invalid_record'],
@@ -233,7 +242,10 @@ test('the pull command works from a terminal and explains a block', async t => {
 });
 
 test('the one-command demo reports a verified run and a blocked run', async () => {
-  const {attempt} = require('./demo.cjs');
+  const {attempt, approval} = require('./demo.cjs');
+  assert.deepEqual((await approval()).map(step => step.result), [
+    'review', 'Manager review required. Inspect tasks.json before using --approve.', 'created 2, verified 2',
+    'created 0, verified 2', 'BLOCKED (snapshot_mismatch)']);
   const good = await attempt();
   assert.deepEqual([good.ok, good.summary.hit_rows, good.summary.customers, good.tasks.length], [true, 5, 4, 2]);
   assert.deepEqual(await attempt('missing_record', 'orders'),
@@ -243,7 +255,7 @@ test('the one-command demo reports a verified run and a blocked run', async () =
 // What happens to each system after the proposal is built -> why approval stops.
 for (const [name, feed, after, code, message] of [
   ['an order disappears', 'orders', {scenario: 'missing_record'}, 'missing_record', /missing K5/],
-  ['an order is reassigned to another customer', 'orders', {scenario: 'misassigned_customer'}, 'content_mismatch', /fingerprint/],
+  ['an order is reassigned to another customer', 'orders', {scenario: 'misassigned_customer'}, 'content_mismatch', /record K3/],
   ['a new ticket appears in a new snapshot', 'support', {scenario: 'snapshot_change'}, 'snapshot_mismatch', /snap-0002/],
   ['the support system serves an old snapshot', 'support', {scenario: 'stale'}, 'snapshot_mismatch', /snap-0000/],
   ['the order system publishes a consistent new export', 'orders', {capturedAt: '2026-12-18T12:30:00.000Z'}, 'source_changed', /orders system has changed.*content_sha256/],
@@ -320,4 +332,47 @@ test('execute.cjs from a terminal rechecks pulled input and still accepts plain 
   const csv = await cli(path.join(root, 'examples/incident'), csvProposal, path.join(dir, 'csv.sqlite'), '--approve');
   assert.equal(csv.status, 0, csv.stderr);
   assert.equal(JSON.parse(csv.stdout).created, 2);
+});
+
+test('the mismatch message names the record, for either feed', async t => {
+  const {urls} = await setup(t);
+  const orders = await readFeed('orders', urls.orders, FAST), support = await readFeed('support', urls.support, FAST);
+  orders.items[6].amount_cents = 1;
+  assert.throws(() => verifyPair(orders, support, {asOf: AS_OF}), {code: 'content_mismatch', message: /orders record K7/});
+  orders.items[6].amount_cents = 99002;
+  support.items[2].ticket_status = 'open';
+  assert.throws(() => verifyPair(orders, support, {asOf: AS_OF}), {code: 'content_mismatch', message: /support record C9/});
+});
+
+test('snapshots captured too far apart are refused even when each is fresh', async t => {
+  const {go, outDir} = await setup(t, {support: {capturedAt: '2026-12-18T09:00:00.000Z'}}); // orders: 12:00
+  await assert.rejects(go(), {code: 'snapshot_skew', message: /180 minutes apart, limit is 60/});
+  assert.equal(fs.existsSync(outDir), false);
+  assert.equal((await go({maxSkewMinutes: 240})).accounts, 4);
+});
+
+test('a larger page size reads generated data in fewer requests and the pipeline accepts it', async t => {
+  const world = {dataset: 'synthetic', seed: 42, count: 2000};
+  const {dir, outDir, go, urls} = await setup(t, {orders: world, support: world});
+  let requests = 0;
+  const counting = globalThis.fetch;
+  t.mock.method(globalThis, 'fetch', (...args) => { requests++; return counting(...args); });
+  assert.deepEqual([(await go({pageSize: 100})).orders, requests], [2000, 2 + 20 + 7]); // 2 manifests, 20 order pages, 7 account pages
+  t.mock.restoreAll();
+  const summary = run(outDir, path.join(dir, 'proposal'));
+  assert.equal(summary.rows, 2000);
+  // Same answer as the engine's own generator for this seed and size.
+  const core = require('../../demo/core.js');
+  assert.equal(summary.hit_rows, core.fixture('commerce', 2000, 42, 24).affected);
+  await assert.rejects(readFeed('orders', urls.orders, {pageSize: 0}), /pageSize/);
+  await assert.rejects(readFeed('orders', urls.orders, {pageSize: 500}), /pageSize/);
+});
+
+test('gateway errors are retried, other server errors are final', async t => {
+  let calls = 0;
+  const flaky = await fake(t, u => u.pathname === '/manifest'
+    ? (++calls <= 2 ? {status: calls === 1 ? 502 : 504, body: {}} : {body: manifest()})
+    : {body: page()});
+  assert.equal((await readFeed('orders', flaky, FAST)).items.length, 1);
+  assert.equal(calls, 3);
 });

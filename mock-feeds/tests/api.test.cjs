@@ -9,14 +9,21 @@ const ACCOUNT_IDS = ['C8', 'C1', 'C9', 'C7'];
 test('two feeds run independently on different ports and publish their manifests', async t => {
   const [orders, support] = await Promise.all([start(t, 'orders'), start(t, 'support')]);
   assert.notEqual(orders, support);
-  assert.deepEqual((await get(orders + '/manifest')).body, {
+  // Per-record fingerprints are checked separately so the rest can be pinned exactly.
+  const manifest = async url => {
+    const {expected_checksums: sums, ...rest} = (await get(url + '/manifest')).body;
+    assert.deepEqual(Object.keys(sums), rest.expected_ids);
+    assert.ok(Object.values(sums).every(v => /^[0-9a-f]{64}$/.test(v)) && new Set(Object.values(sums)).size === rest.expected_count);
+    return rest;
+  };
+  assert.deepEqual(await manifest(orders), {
     feed: 'orders', tenant: 'demo',
     snapshot_id: 'orders-incident-snap-0001', batch_id: 'orders-incident-batch-0001',
     captured_at: '2026-12-18T12:00:00.000Z', time_origin: '2026-12-17T00:00:00.000Z',
     expected_count: 9, expected_ids: ORDER_IDS,
     content_sha256: '2873a41c0940b058ea854e2cf6b781c47b50f727e12821f71927f2174695c7af'
   });
-  assert.deepEqual((await get(support + '/manifest')).body, {
+  assert.deepEqual(await manifest(support), {
     feed: 'support', tenant: 'demo',
     snapshot_id: 'support-incident-snap-0001', batch_id: 'support-incident-batch-0001',
     captured_at: '2026-12-18T12:00:00.000Z', time_origin: '2026-12-17T00:00:00.000Z',

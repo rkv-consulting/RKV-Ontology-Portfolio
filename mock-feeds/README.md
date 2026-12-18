@@ -36,11 +36,14 @@ Every server answers three paths. Anything else is 404. Any method other than GE
   "time_origin": "2026-12-17T00:00:00.000Z",
   "expected_count": 9,
   "expected_ids": ["K1", "K2", "K3", "K4", "K5", "K6", "K7", "K8", "K9"],
-  "content_sha256": "2873a41c0940b058ea854e2cf6b781c47b50f727e12821f71927f2174695c7af"
+  "content_sha256": "2873a41c0940b058ea854e2cf6b781c47b50f727e12821f71927f2174695c7af",
+  "expected_checksums": {"K1": "…64 hex characters…", "K2": "…", "…": "…"}
 }
 ```
 
 `content_sha256` is a fingerprint of every record's values. To recompute it: sort the received records by ID, sort each record's fields by name, write the list as compact JSON (`JSON.stringify`), and take the SHA-256 in hex. It does not depend on page size or arrival order. If one value differs, the fingerprint differs.
+
+`expected_checksums` holds one fingerprint per record, keyed by ID, so a consumer can name the record that differs. Recipe for one record: sort its fields by name, write it as compact JSON, take the SHA-256 in hex.
 
 **`GET /commitments`** or **`GET /accounts`** returns one page. Query parameters: `cursor` (the `next_cursor` from the previous page) and `limit` (1 to 100, default 2). Unknown or repeated parameters are rejected.
 
@@ -108,7 +111,7 @@ Choose with `--scenario NAME`. Combine several with commas, for example `--scena
 | `missing_final_page` | Second-to-last page says `next_cursor: null` | Fewer records than `expected_count` |
 | `duplicate_record` | K4 ends page 2 and starts page 3 (support: C1) | Same ID twice |
 | `unknown_customer` | K5 points to C404 (support: C7 served as C77) | Customer missing from the other feed, or manifest ID mismatch |
-| `misassigned_customer` | Orders only. K3 moves from C9 to C7 | IDs and counts all match. Only the `content_sha256` fingerprint differs |
+| `misassigned_customer` | Orders only. K3 moves from C9 to C7 | IDs and counts all match. Only the fingerprints differ. `expected_checksums` points at K3 |
 | `wrong_organization` | Support only. C7 is tagged `other-org` | `organization_id` differs from `manifest.tenant` |
 | `stale` | Every page is snapshot `0000`. K8 still open (support: C8 ticket not recorded). `updated_at` a day older | Page `snapshot_id` differs from the manifest |
 | `snapshot_change` | Page 1 is snapshot `0001`, later pages `0002`. K6 deadline one hour earlier (support: C9 gains a ticket) | `snapshot_id` not constant across pages |
@@ -173,7 +176,7 @@ Suggested read order for a safe consumer:
 
 - These are mocks for one computer. They bind to 127.0.0.1 and speak plain HTTP. There is no HTTPS.
 - The cursor signing key and the optional token are teaching devices. The key is a constant in the source code, so signing shows the behaviour of a protected cursor without being a secret.
-- The fingerprint says that something differs, not which record. A consumer that needs to name the record needs per-record fingerprints, which are not built.
+- A fingerprint names the record that differs, not the field. Finding the field needs the source's copy of the record.
 - The manifest and the pages come from the same server. In production the expected list should reach the consumer by a separate route, as the root README already notes for the CSV manifest.
 - Failure counters for `timeout`, `temporary_failure` and `rate_limited` reset only when the server restarts.
 - Scenarios pick records by position. Their descriptions name records from the incident dataset.

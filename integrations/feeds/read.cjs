@@ -29,7 +29,8 @@ function localBase(feed, text) {
   return url.origin;
 }
 
-// One GET with a timeout. Timeouts, dropped connections, 503 and 429 are
+// One GET with a timeout. Timeouts, dropped connections, 429 and the gateway
+// errors 502, 503 and 504 are usually temporary, so they are
 // retried on the SAME url a limited number of times. Everything else is final.
 async function request(feed, url, {token, timeoutMs, retries, backoffMs, maxWaitMs, sleep}) {
   let last;
@@ -45,7 +46,7 @@ async function request(feed, url, {token, timeoutMs, retries, backoffMs, maxWait
       last = {reason: error.name === 'TimeoutError' ? 'timeout' : 'unreachable'};
       continue;
     }
-    if (response.status === 503 || response.status === 429) {
+    if ([429, 502, 503, 504].includes(response.status)) {
       const seconds = Number(response.headers.get('retry-after'));
       last = {reason: response.status === 429 ? 'rate_limited' : 'unavailable',
         retryAfterMs: Number.isFinite(seconds) ? seconds * 1000 : 0};
@@ -68,7 +69,10 @@ function checkManifest(feed, m) {
     isIso(m.captured_at) && isIso(m.time_origin) &&
     Array.isArray(m.expected_ids) && m.expected_ids.length > 0 && m.expected_ids.every(validId) &&
     new Set(m.expected_ids).size === m.expected_ids.length && m.expected_count === m.expected_ids.length &&
-    typeof m.content_sha256 === 'string' && /^[0-9a-f]{64}$/.test(m.content_sha256);
+    typeof m.content_sha256 === 'string' && /^[0-9a-f]{64}$/.test(m.content_sha256) &&
+    m.expected_checksums && typeof m.expected_checksums === 'object' &&
+    Object.keys(m.expected_checksums).length === m.expected_ids.length &&
+    m.expected_ids.every(id => /^[0-9a-f]{64}$/.test(m.expected_checksums[id]));
   if (!ok) throw new FeedProblem('invalid_manifest', feed + ' manifest is missing fields or contradicts itself');
   return m;
 }
@@ -78,6 +82,10 @@ function checkManifest(feed, m) {
 async function readFeed(feed, baseUrl, options = {}) {
   if (!Object.hasOwn(PATHS, feed)) throw Error('Unknown feed ' + feed);
   const settings = {timeoutMs: 5000, retries: 3, backoffMs: 200, maxWaitMs: 5000, sleep: wait, ...options};
+  const {pageSize} = settings; // records per request. Left out, the feed decides.
+  if (pageSize !== undefined && !(Number.isSafeInteger(pageSize) && pageSize >= 1 && pageSize <= 100)) {
+    throw Error('pageSize must be a whole number from 1 to 100');
+  }
   const base = localBase(feed, baseUrl);
   const idKey = ID_KEYS[feed];
   const manifest = checkManifest(feed, await request(feed, base + '/manifest', settings));
@@ -85,7 +93,10 @@ async function readFeed(feed, baseUrl, options = {}) {
   const items = [], seenIds = new Set(), usedCursors = new Set();
   let cursor = null;
   for (;;) {
-    const url = base + PATHS[feed] + (cursor === null ? '' : '?cursor=' + encodeURIComponent(cursor));
+    const query = new URLSearchParams();
+    if (cursor !== null) query.set('cursor', cursor);
+    if (pageSize !== undefined) query.set('limit', String(pageSize));
+    const url = base + PATHS[feed] + (query.size ? '?' + query : '');
     const page = await request(feed, url, settings);
     const shaped = page && page.feed === feed && Array.isArray(page.items) && page.items.length > 0 &&
       (page.next_cursor === null || (typeof page.next_cursor === 'string' && page.next_cursor));

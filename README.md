@@ -33,6 +33,17 @@ The rehearsal permits one automatic internal review task if the whole batch cost
 
 [Build phases and review process](ROADMAP.md) · [Pilot and demo](docs/PILOT.md) · [Test evidence](docs/REVIEW.md)
 
+## Read from two systems instead of files
+
+Two fictional systems, an order system and a support system, serve the same example over HTTP on this computer. A reader checks both and saves a verified pair that the commands above accept. A feed that is incomplete, altered, stale or down blocks the proposal, and approval reads both systems again before writing.
+
+```sh
+node integrations/feeds/demo.cjs all
+node integrations/feeds/demo.cjs approval
+```
+
+See [the mock systems](mock-feeds/README.md) and [the reader and its checks](integrations/feeds/README.md).
+
 ## Learn with the missing-order example
 
 Start with [lesson 1 and the practice plan](lessons/README.md). The CSV decision path now requires [manifest.json](examples/incident/manifest.json) beside the two exports. It lists the tenant and the exact order and account IDs expected from the sender. Older two-file examples must supply this independent list before running. The original HTML simulator is separate and unchanged.

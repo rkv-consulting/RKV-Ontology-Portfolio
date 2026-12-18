@@ -51,11 +51,14 @@ function decodeCursor(feed, snapshot, text) {
 // One fingerprint for the whole dataset. Records are sorted by ID and each
 // record's fields are sorted by name, so the result does not depend on page
 // size or order of arrival. Any changed value changes the fingerprint.
+const sortFields = record => Object.fromEntries(Object.entries(record).sort(([a], [b]) => (a < b ? -1 : 1)));
+const sha256 = text => crypto.createHash('sha256').update(text).digest('hex');
 function contentDigest(records, idKey) {
   const sorted = [...records].sort((a, b) => (a[idKey] < b[idKey] ? -1 : a[idKey] > b[idKey] ? 1 : 0));
-  const canonical = sorted.map(record => Object.fromEntries(Object.entries(record).sort(([a], [b]) => (a < b ? -1 : 1))));
-  return crypto.createHash('sha256').update(JSON.stringify(canonical)).digest('hex');
+  return sha256(JSON.stringify(sorted.map(sortFields)));
 }
+// One fingerprint per record, so a consumer can name the record that differs.
+const recordDigest = record => sha256(JSON.stringify(sortFields(record)));
 
 function validPageSize(value) {
   return Number.isSafeInteger(value) && value >= 1 && value <= MAX_PAGE_SIZE;
@@ -86,7 +89,8 @@ function createFeed({feed, world, scenario = 'none', pageSize = 2, failTimes}) {
     time_origin: world.time_origin,
     expected_count: original.length,
     expected_ids: Object.freeze(original.map(record => record[idKey])),
-    content_sha256: contentDigest(original, idKey)
+    content_sha256: contentDigest(original, idKey),
+    expected_checksums: Object.freeze(Object.fromEntries(original.map(record => [record[idKey], recordDigest(record)])))
   });
 
   const plan = {
@@ -139,4 +143,4 @@ function createFeed({feed, world, scenario = 'none', pageSize = 2, failTimes}) {
   return {feed, path, idKey, scenario, manifest, page};
 }
 
-module.exports = {createFeed, contentDigest, FeedError, FEEDS, MAX_PAGE_SIZE};
+module.exports = {createFeed, contentDigest, recordDigest, FeedError, FEEDS, MAX_PAGE_SIZE};

@@ -12,13 +12,15 @@ const HOUR_MS = 3600000;
 // hash the JSON.
 function fingerprint(items, idKey) {
   const byId = [...items].sort((a, b) => (a[idKey] < b[idKey] ? -1 : a[idKey] > b[idKey] ? 1 : 0));
-  const canonical = byId.map(item => {
-    const sorted = {};
-    for (const key of Object.keys(item).sort()) sorted[key] = item[key];
-    return sorted;
-  });
-  return crypto.createHash('sha256').update(JSON.stringify(canonical)).digest('hex');
+  return crypto.createHash('sha256').update(JSON.stringify(byId.map(item => sortedFields(item)))).digest('hex');
 }
+
+const sortedFields = item => {
+  const sorted = {};
+  for (const key of Object.keys(item).sort()) sorted[key] = item[key];
+  return sorted;
+};
+const recordFingerprint = item => crypto.createHash('sha256').update(JSON.stringify(sortedFields(item))).digest('hex');
 
 // Received IDs must equal the IDs the source promised. Count alone is not
 // enough: one record swapped for another keeps the count the same.
@@ -51,9 +53,10 @@ function checkFresh({feed, manifest}, asOf, maxAgeHours) {
 }
 
 // Verify both feeds together and return engine rows in source order.
-function verifyPair(orders, support, {tenant = 'demo', asOf = new Date(), maxAgeHours = 24} = {}) {
+function verifyPair(orders, support, {tenant = 'demo', asOf = new Date(), maxAgeHours = 24, maxSkewMinutes = 60} = {}) {
   if (!(asOf instanceof Date) || Number.isNaN(asOf.getTime())) throw Error('asOf must be a valid date');
   if (!(Number.isFinite(maxAgeHours) && maxAgeHours > 0)) throw Error('maxAgeHours must be a positive number');
+  if (!(Number.isFinite(maxSkewMinutes) && maxSkewMinutes >= 0)) throw Error('maxSkewMinutes must be zero or more');
   for (const read of [orders, support]) {
     if (read.manifest.tenant !== tenant) throw new FeedProblem('wrong_tenant', read.feed + ' manifest is for tenant ' + read.manifest.tenant);
     checkIds(read);
@@ -97,15 +100,27 @@ function verifyPair(orders, support, {tenant = 'demo', asOf = new Date(), maxAge
     };
   });
 
-  // Last line of defence: right IDs, right count, but a value was altered.
+  // Right IDs, right count, but a value was altered. Name the record.
   for (const read of [orders, support]) {
+    for (const item of read.items) {
+      const id = item[ID_KEYS[read.feed]];
+      if (recordFingerprint(item) !== read.manifest.expected_checksums[id]) {
+        throw new FeedProblem('content_mismatch', read.feed + ' record ' + id + ' does not match the manifest fingerprint. One of its values differs from the source snapshot.');
+      }
+    }
     if (fingerprint(read.items, ID_KEYS[read.feed]) !== read.manifest.content_sha256) {
       throw new FeedProblem('content_mismatch', read.feed + ' records do not match the manifest fingerprint. A value differs from the source snapshot.');
     }
   }
   for (const read of [orders, support]) checkFresh(read, asOf, maxAgeHours);
+  // Each system is fresh on its own. They must also describe roughly the same
+  // moment, or a ticket opened in between is invisible to the decision.
+  const skewMinutes = Math.abs(Date.parse(orders.manifest.captured_at) - Date.parse(support.manifest.captured_at)) / 60000;
+  if (skewMinutes > maxSkewMinutes) {
+    throw new FeedProblem('snapshot_skew', 'The two snapshots were captured ' + Math.round(skewMinutes) + ' minutes apart, limit is ' + maxSkewMinutes);
+  }
 
   return {tenant, rows, accounts: [...tickets].map(([customer, ticket]) => ({customer, ticket}))};
 }
 
-module.exports = {verifyPair, fingerprint};
+module.exports = {verifyPair, fingerprint, recordFingerprint};
