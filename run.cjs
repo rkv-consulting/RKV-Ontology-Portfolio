@@ -1,14 +1,14 @@
 'use strict';
 const fs = require('node:fs');
 const path = require('node:path');
-const {ingest} = require('./integrations/csv/import.cjs');
+const {verifiedInput} = require('./integrations/csv/import.cjs');
 const model = require('./demo/core.js');
 const {summary} = require('./demo/lab.cjs');
 
 function preview(input,sector='commerce',incident='demo-001'){
   const policy = model.defaults(sector);
   if (!/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,79}$/.test(incident)) throw Error('Invalid incident ID');
-  const rows = ingest(input,'demo');
+  const rows = verifiedInput(input,'demo');
   const data = model.analyze(rows,policy.hours);
   data.sector = sector;
   const decision = model.plan(data,policy);

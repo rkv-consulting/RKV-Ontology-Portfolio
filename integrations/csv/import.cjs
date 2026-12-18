@@ -23,7 +23,7 @@ function read(directory, tenant, file, header, consume) {
   }
 }
 
-function ingest(directory, tenant) {
+function parse(directory, tenant) {
   if (!validId(tenant)) throw Error('Invalid tenant');
   const tickets = new Map(), ids = new Set(), rows = [];
   read(directory, tenant, 'accounts.csv', 'tenant,customer,ticket',
@@ -45,6 +45,23 @@ function ingest(directory, tenant) {
       rows.push({ tenant, id, customer, resource, planned: Number(planned), due: Number(due),
         amount: Number(amount), state, ticket: tickets.get(customer) });
     });
+  return {rows,ids,accounts:new Set(tickets.keys())};
+}
+
+// Raw parsing remains available for parser tests. Decisions use verified input.
+function ingest(directory,tenant) {
+  return parse(directory,tenant).rows;
+}
+
+function verifiedInput(directory,tenant) {
+  const {checkIds}=require('./check.cjs');
+  const {rows,ids,accounts}=parse(directory,tenant);
+  const file=path.join(directory,'manifest.json');
+  if (!fs.existsSync(file)) throw Error('Missing manifest.json from source');
+  const manifest=JSON.parse(fs.readFileSync(file,'utf8'));
+  if (manifest?.tenant !== tenant) throw Error('Wrong manifest tenant');
+  checkIds('commitments',manifest.commitments,ids);
+  checkIds('accounts',manifest.accounts,accounts);
   return rows;
 }
-module.exports = { ingest };
+module.exports = { ingest, verifiedInput };

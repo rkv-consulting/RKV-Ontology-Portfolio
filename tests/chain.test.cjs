@@ -35,6 +35,7 @@ function fixture(t, commitments = orders, customers = accounts) {
   const input = path.join(dir, 'input');
   const output = path.join(dir, 'output');
   fs.mkdirSync(input);
+  fs.copyFileSync(path.join(root,'examples/incident/manifest.json'),path.join(input,'manifest.json'));
   fs.writeFileSync(path.join(input, 'commitments.csv'), commitments);
   fs.writeFileSync(path.join(input, 'accounts.csv'), customers);
   return {dir, input, output, run: () => cli('run.cjs', input, output)};

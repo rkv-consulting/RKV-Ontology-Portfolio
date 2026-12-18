@@ -32,3 +32,9 @@ The rehearsal permits one automatic internal review task if the whole batch cost
 **Scope.** The CLI flag is a teaching aid. It does not prove identity. The demonstration trusts its local operator and assumes stable source files during each invocation. Direct use of the older standalone ledger skips the new preview checks. Use execute.cjs for the full workflow. Ledger schema v2 requires a fresh demo file. No monetary or customer action is taken.
 
 [Build phases and review process](ROADMAP.md) · [Pilot and demo](docs/PILOT.md) · [Test evidence](docs/REVIEW.md)
+
+## Learn with the missing-order example
+
+Start with [lesson 1 and the practice plan](lessons/README.md). The CSV decision path now requires [manifest.json](examples/incident/manifest.json) beside the two exports. It lists the tenant and the exact order and account IDs expected from the sender. Older two-file examples must supply this independent list before running. The original HTML simulator is separate and unchanged.
+
+The manifest is a hand-written example of sender evidence. In production, obtain the expected IDs independently from the source before data transfer. Never regenerate the expected list from the received file. This check does not establish who sent it, whether it is fresh or whether individual values are correct. A manifest and export that are both wrong in the same way can still pass. The earlier fingerprint continues to detect changes after preview.
