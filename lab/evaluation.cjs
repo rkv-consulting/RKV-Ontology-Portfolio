@@ -14,6 +14,7 @@ function evaluate(fixtures,{enabled=false,budgetMicros=0}={}) {
     if(isDeepStrictEqual(baseline,expected)) stats.rulesCorrect++;
     if(!enabled || costMicros>budgetMicros-stats.costMicros) {stats.skipped++;continue;}
     stats.costMicros+=costMicros;
+    if(latencyMs>Number.MAX_SAFE_INTEGER-stats.latencyMs) throw Error("Aggregate latency exceeds safe integer range");
     stats.latencyMs+=latencyMs;
     if(response===null) {stats.unavailable++;continue;}
     let accepted;

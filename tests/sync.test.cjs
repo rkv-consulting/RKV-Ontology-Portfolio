@@ -25,6 +25,8 @@ async function sources(t) {
   const orders=await start(t,'orders',opts), support=await start(t,'support',opts);
   return {
     requests,
+    clock:()=>now,
+    get store(){return store;},
     head:()=>store.current('demo'),
     restart(){store.close();store=new SnapshotStore(file);},
     offset(ms){now=Date.parse(EARLY)+ms;},
@@ -189,4 +191,90 @@ test('an ownership change during refresh blocks publication even with the same r
   links.set('K3','C7');
   await assert.rejects(pending,/Ownership changed during read/);
   assert.ok(!env.head());
+});
+
+test('legacy revision-only pins hold until fresh captures and recover once',async t=>{
+  const donor=await sources(t), env=await sources(t);
+  const revision='a'.repeat(64);
+  const ownership=()=>({links:bindings(9),revision,expires:Date.parse(EARLY)+300000});
+  const first=await donor.connect({ownership}).read();
+  const legacy=donor.store.load('demo',first.version);
+  legacy.pin.linkDigest=revision;
+  const prior=env.store.publish(legacy);
+  env.restart();
+  await assert.rejects(env.connect({ownership}).read(),/conflict/i);
+  assert.equal(env.head(),prior);
+  env.offset(60000);
+  const opts={capturedAt:new Date(Date.parse(EARLY)+60000).toISOString()};
+  const orders=await env.replace('orders',opts),support=await env.replace('support',opts);
+  const sync=env.connect({ownership,orders,support});
+  const next=await sync.read();
+  assert.notEqual(next.version,prior);
+  assert.equal((await sync.read()).version,next.version);
+  assert.equal(sync.metrics().imports,1);
+});
+
+for(const advance of [false,true]) test('K3 reassignment needs complete '+
+  (advance?'advanced':'unchanged')+' support and matching ownership',async t=>{
+  const env=await sources(t), links=bindings(9);
+  const ownership=()=>({links,revision:'a'.repeat(64),expires:Date.parse(EARLY)+300000});
+  const first=await env.connect({ownership}).read();
+  env.offset(60000);
+  const opts={dataset:'incident-reassigned',capturedAt:new Date(Date.parse(EARLY)+60000).toISOString()};
+  const supportOpts=advance ? opts : {};
+  const orders=await env.replace('orders',opts),support=await env.replace('support',supportOpts);
+  const sync=env.connect({ownership,orders,support});
+  await assert.rejects(sync.read(),/Ownership mismatch/);
+  assert.equal(env.head(),first.version);
+  links.set('K3','C7');
+  const partial=await env.replace('support',{...supportOpts,scenario:'missing_record'});
+  await assert.rejects(env.connect({ownership,orders,support:partial}).read(),/support incomplete, missing/);
+  assert.equal(env.head(),first.version);
+  const next=await sync.read();
+  assert.notEqual(next.version,first.version);
+  assert.deepEqual(next.forecast.cases.filter(c=>c.orderIds.includes('K3')).map(c=>c.customer),['C7']);
+  assert.equal((await sync.read()).version,next.version);
+  assert.equal(sync.metrics().imports,1);
+});
+
+for(const lag of [true,false]) test('K3 reassignment invalidates approval through restart with '+
+  (lag?'lagging':'updated')+' feeds',async t=>{
+  const {ReviewQueue}=require('../lab/queue.cjs');
+  const env=await sources(t), links=bindings(9);
+  const ownership=()=>({links,revision:'a'.repeat(64),expires:Date.parse(EARLY)+300000});
+  const file=path.join(scratch(t),'review.sqlite');
+  let sync=env.connect({ownership}), writes=0;
+  const open=()=>new ReviewQueue(file,{
+    read:()=>sync.read(),clock:env.clock,
+    allow:(actor,role)=>actor===role,isCurrent:v=>env.head()===v,
+    desk:{async create(){writes++;}}
+  });
+  let queue=open();
+  t.after(()=>queue.close());
+  const {key,proposal}=await queue.propose('propose','C9');
+  assert.ok(proposal.payload.orderIds.includes('K3'));
+  queue.review('approve',key,proposal.token,true);
+  const sibling=await queue.propose('propose','C7');
+  assert.equal(sibling.proposal.evidence.snapshotVersion,proposal.evidence.snapshotVersion);
+  queue.review('approve',sibling.key,sibling.proposal.token,true);
+  links.set('K3','C7');
+  env.offset(60000);
+  if(lag) {
+    await assert.rejects(queue.dispatch('dispatch',key),/Ownership mismatch/);
+  } else {
+    const opts={dataset:'incident-reassigned',capturedAt:new Date(Date.parse(EARLY)+60000).toISOString()};
+    const orders=await env.replace('orders',opts),support=await env.replace('support',opts);
+    sync=env.connect({ownership,orders,support});
+    assert.equal(await queue.dispatch('dispatch',key),'BLOCKED');
+  }
+  assert.equal(writes,0);
+  queue.close();
+  env.restart();
+  links.set('K3','C9');
+  sync=env.connect({ownership});
+  queue=open();
+  if(lag) assert.equal(await queue.dispatch('dispatch',sibling.key),'BLOCKED');
+  const state=await queue.dispatch('dispatch',key);
+  assert.equal(writes,0);
+  assert.equal(state,'BLOCKED');
 });

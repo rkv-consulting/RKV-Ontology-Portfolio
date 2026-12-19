@@ -2,8 +2,12 @@
 // Local transactional outbox. A production service must derive the caller
 // identity, source access and permission checks from authenticated context.
 const {DatabaseSync} = require('node:sqlite');
+const {OwnershipConflict}=require('./ownership.cjs');
 const {isDeepStrictEqual} = require('node:util');
 const {digest} = require('../integrations/http/pair.cjs');
+
+const ownerBlock='Ownership evidence invalidated. Reconcile before new approval. No write attempted.';
+const siblingBlock='Shared ownership evidence invalidated. No write attempted.';
 
 class SiteScopeError extends Error {}
 
@@ -68,8 +72,10 @@ class ReviewQueue {
     }
   }
   #initialize() {
+    const migrateOwners=!this.#db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='invalid_ownership'").get();
     const migrating=!this.#db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='receipt_disputes'").get();
     this.#db.exec(`
+      CREATE TABLE IF NOT EXISTS invalid_ownership(version TEXT PRIMARY KEY) STRICT;
       CREATE TABLE IF NOT EXISTS actions(
         key TEXT PRIMARY KEY, proposal TEXT NOT NULL, state TEXT NOT NULL,
         proposer TEXT NOT NULL, manager TEXT, receipt TEXT,
@@ -100,6 +106,18 @@ class ReviewQueue {
         source_ref TEXT NOT NULL UNIQUE, proof TEXT NOT NULL
       ) STRICT;
     `);
+    if(migrateOwners) {
+      // Older queues recorded confirmed conflicts only as action events.
+      this.#db.prepare(`INSERT OR IGNORE INTO invalid_ownership(version)
+        SELECT json_extract(a.proposal,'$.evidence.snapshotVersion')
+        FROM events e JOIN actions a ON a.key=e.key
+        WHERE e.event='BLOCKED' AND e.detail IN (?,?)
+          AND json_type(a.proposal,'$.evidence.snapshotVersion')='text'`).run(ownerBlock,siblingBlock);
+      const stale=this.#db.prepare(`SELECT key,state FROM actions
+        WHERE state IN ('PROPOSED','QUEUED') AND json_extract(proposal,'$.evidence.snapshotVersion')
+          IN (SELECT version FROM invalid_ownership)`).all();
+      for(const {key,state} of stale) this.#transition(key,state,'BLOCKED','migration',siblingBlock);
+    }
     // The partial index is empty for a healthy queue. Reopening needs no history scan.
     if(this.#db.prepare('SELECT 1 FROM actions WHERE '+invalidReceipt+' LIMIT 1').get())
       throw Error('Invalid stored receipt. Reconcile the queue before opening it.');
@@ -132,6 +150,8 @@ class ReviewQueue {
     if(version===undefined) return; // original unversioned rehearsal
     if(typeof version!=='string' || !version || typeof this.#isCurrent!=='function' ||
         this.#isCurrent(version)!==true) throw Error('Snapshot unavailable or superseded');
+    if(this.#db.prepare('SELECT 1 FROM invalid_ownership WHERE version=?').get(version))
+      throw new OwnershipConflict('Ownership evidence invalidated. Refresh the source snapshot.');
   }
   #row(key) {
     const r=this.#db.prepare('SELECT * FROM actions WHERE key=?').get(key);
@@ -198,6 +218,7 @@ class ReviewQueue {
         if(previous.actor===actor && previous.token===token && previous.approved===Number(approve)) return state;
         throw Error('Conflicting review');
       }
+      if(state!=='PROPOSED') throw Error('Proposal is no longer pending');
       if(approve && !this.#validWindow(p)) throw Error('Review window closed');
       if(approve) this.#requireCurrent(p.evidence.snapshotVersion);
       this.#db.prepare('INSERT INTO reviews(key,actor,token,approved) VALUES(?,?,?,?)')
@@ -218,11 +239,31 @@ class ReviewQueue {
   #pending(actor,keys,failure=null) {
     return this.#transaction(()=>{
       this.#permission(actor,'dispatch');
+      if(failure==='ownership') {
+        // Invalidate proposals and approvals in other batches before any
+        // waiting writer can claim its next item. Preserve issued receipts.
+        const versions=new Set(keys.map(key=>this.#row(key).proposal.evidence.snapshotVersion)
+          .filter(v=>typeof v==='string' && v.length));
+        if(versions.size) {
+          const invalidate=this.#db.prepare('INSERT OR IGNORE INTO invalid_ownership(version) VALUES(?)');
+          for(const version of versions) invalidate.run(version);
+          const siblings=this.#db.prepare(`SELECT key,state,
+            json_extract(proposal,'$.evidence.snapshotVersion') AS version
+            FROM actions WHERE state IN ('PROPOSED','QUEUED') AND json_valid(proposal)`).all();
+          const requested=new Set(keys);
+          for(const {key,state,version} of siblings) {
+            if(!requested.has(key) && versions.has(version))
+              this.#transition(key,state,'BLOCKED',actor,siblingBlock);
+          }
+        }
+      }
       return keys.filter(key=>{
         if(!this.#ready(this.#row(key),actor)) return false;
         if(failure==='site') {
           this.#transition(key,'QUEUED','BLOCKED',actor,
             'Site scope changed after approval. Site forecasts are read-only. No write attempted.');
+        } else if(failure==='ownership') {
+          this.#transition(key,'QUEUED','BLOCKED',actor,ownerBlock);
         } else if(failure) this.#event(actor,'DEFERRED',key,'Source recheck failed. No write attempted.');
         return true;
       });
@@ -264,7 +305,9 @@ class ReviewQueue {
     catch(error) {
       // A scoped decision permanently invalidates this unscoped approval.
       // A temporary outage can wait for a successful source recheck.
-      const failure=error instanceof SiteScopeError ? 'site' : 'unavailable';
+      // Each pending approval is bound to the entire source pair.
+      const failure=error instanceof SiteScopeError ? 'site' :
+        error instanceof OwnershipConflict ? 'ownership' : 'unavailable';
       if(this.#pending(actor,pending,failure).length) throw error;
       return states();
     }

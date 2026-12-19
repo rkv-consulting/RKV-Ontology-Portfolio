@@ -2,6 +2,8 @@
 const {validId}=require('../integrations/feeds/read.cjs');
 const {digest}=require('../integrations/http/pair.cjs');
 
+class OwnershipConflict extends Error {}
+
 // Effective intervals are UTC milliseconds, inclusive start, exclusive end.
 // Registry input is supplied independently of the feed manifests.
 function registry(records) {
@@ -24,7 +26,7 @@ function registry(records) {
     let expires=Infinity;
     for(const [id,history] of byOrder) {
       const binding=history.find(r=>r.from<=at && at<r.to);
-      if(!binding) throw Error('Missing effective owner');
+      if(!binding) throw new OwnershipConflict('Missing effective owner');
       links.set(id,binding.customer);
       evidence.push([id,binding]);
       expires=Math.min(expires,binding.to);
@@ -32,4 +34,4 @@ function registry(records) {
     return {links,expires,revision:digest(evidence.sort(([a],[b])=>a.localeCompare(b,'en')))};
   };
 }
-module.exports={registry};
+module.exports={registry,OwnershipConflict};

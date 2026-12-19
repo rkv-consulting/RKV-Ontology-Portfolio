@@ -341,3 +341,107 @@ test('conditional receiver refuses one stale item and retains the other across r
     assert.equal(restored.count(),1);
   } finally {restored.close();}
 });
+
+test('owner change blocks send across restart and reversion',async t=>{
+  const s=setup(t), keys=await s.approve(['C0']);
+  const old=s.view.context.owner;
+  s.view.context.owner='New owner';
+  assert.deepEqual(await s.q.dispatchBatch('dispatch',keys),['BLOCKED']);
+  s.view.context.owner=old;
+  assert.deepEqual(await s.open().dispatchBatch('dispatch',keys),['BLOCKED']);
+  assert.equal(s.writes,0);
+});
+
+test('temporary recheck failure preserves approval for a healthy retry',async t=>{
+  const s=setup(t), [key]=await s.approve(['C0']);
+  s.onRead=()=>{throw Error('Source unavailable');};
+  await assert.rejects(s.q.dispatch('dispatch',key),/Source unavailable/);
+  assert.equal(s.writes,0);
+  assert.equal(s.q.snapshot().actions[0].state,'QUEUED');
+  s.onRead=null;
+  assert.equal(await s.open().dispatch('dispatch',key),'DISPATCHING');
+  assert.equal(s.writes,1);
+});
+
+test('ownership conflict blocks sibling approvals during a send without losing the issued receipt',async t=>{
+  const {OwnershipConflict}=require('../lab/ownership.cjs');
+  const s=setup(t);
+  s.view.version='shared';
+  const open=()=>s.open(v=>v===s.view.version);
+  s.q=open();
+  const [issued,remaining]=await s.approve(['C0','C1']);
+  const [trigger]=await s.approve(['C2']);
+  const pending=await s.q.propose('propose','C3');
+  const other=open();
+  let conflict;
+  s.afterWrite=async()=>{
+    s.onRead=()=>{throw new OwnershipConflict('Ownership mismatch');};
+    try {await other.dispatch('dispatch',trigger);}
+    catch(error) {conflict=error;}
+    finally {s.onRead=null;}
+  };
+  const states=await s.q.dispatchBatch('dispatch',[issued,remaining]);
+  assert.ok(conflict instanceof OwnershipConflict);
+  assert.equal(s.writes,1);
+  assert.deepEqual(states,['DISPATCHING','BLOCKED']);
+  assert.equal(other.reconcile('verify',issued),'VERIFIED');
+  assert.throws(()=>other.review('approve',pending.key,pending.proposal.token,true),/no longer pending/);
+  assert.deepEqual(await open().dispatchBatch('dispatch',[trigger,remaining]),['BLOCKED','BLOCKED']);
+  assert.equal(s.writes,1);
+});
+
+test('ownership invalidation is limited to the affected snapshot',async t=>{
+  const {OwnershipConflict}=require('../lab/ownership.cjs');
+  const s=setup(t);
+  s.q=s.open(v=>v===s.view.version);
+  s.view.version='old';
+  const [old]=await s.approve(['C0']);
+  s.view.version='new';
+  const [fresh]=await s.approve(['C1']);
+  s.onRead=()=>{throw new OwnershipConflict('Ownership mismatch');};
+  await assert.rejects(s.q.dispatch('dispatch',old),OwnershipConflict);
+  s.onRead=null;
+  assert.equal(await s.q.dispatch('dispatch',fresh),'DISPATCHING');
+  assert.equal(s.writes,1);
+});
+
+test('a late proposal cannot reuse conflicted evidence after the sweep or restart',async t=>{
+  const {OwnershipConflict}=require('../lab/ownership.cjs');
+  const s=setup(t), open=()=>s.open(v=>v===s.view.version);
+  s.view.version='shared';
+  s.q=open();
+  const [key]=await s.approve(['C0']);
+  const other=open(), started=Promise.withResolvers(), resume=Promise.withResolvers();
+  s.onRead=()=>{started.resolve();return resume.promise;};
+  const late=other.propose('propose','C1');
+  await started.promise;
+  s.onRead=()=>{throw new OwnershipConflict('Ownership mismatch');};
+  await assert.rejects(s.q.dispatch('dispatch',key),OwnershipConflict);
+  s.onRead=null;
+  resume.resolve();
+  await assert.rejects(late,/Ownership evidence invalidated/);
+  await assert.rejects(open().propose('propose','C2'),/Ownership evidence invalidated/);
+  assert.equal(s.q.snapshot().actions.length,1);
+  s.view.version='fresh';
+  const [fresh]=await s.approve(['C1']);
+  assert.equal(await open().dispatch('dispatch',fresh),'DISPATCHING');
+  assert.equal(s.writes,1);
+});
+
+test('legacy conflict events invalidate outstanding and future proposals on upgrade',async t=>{
+  const s=setup(t), open=()=>s.open(v=>v===s.view.version);
+  s.view.version='legacy';
+  s.q=open();
+  const [conflict,sibling]=await s.approve(['C0','C1']);
+  const db=new DatabaseSync(s.file);
+  try {
+    db.exec('DROP TABLE invalid_ownership');
+    db.prepare("UPDATE actions SET state='BLOCKED' WHERE key=?").run(conflict);
+    db.prepare("INSERT INTO events(at,actor,event,key,detail) VALUES(?,?,'BLOCKED',?,?)")
+      .run(new Date(start).toISOString(),'dispatch',conflict,
+        'Ownership evidence invalidated. Reconcile before new approval. No write attempted.');
+  } finally { db.close(); }
+  assert.equal(await open().dispatch('dispatch',sibling),'BLOCKED');
+  await assert.rejects(open().propose('propose','C2'),/Ownership evidence invalidated/);
+  assert.equal(s.writes,0);
+});

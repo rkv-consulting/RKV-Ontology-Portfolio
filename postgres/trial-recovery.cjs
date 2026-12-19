@@ -95,6 +95,77 @@ const receipt = id => "INSERT INTO rkv.receipt(tenant,action_id,external_id,read
 function approve(id,digest="a") {
   return "INSERT INTO rkv.approval(tenant,action_id,digest,proposer) VALUES('A','"+id+"',repeat('"+digest+"',64),'planner');";
 }
+// Capture the source inventory separately from the archives in this drill.
+const claimInventory='SELECT to_jsonb(c)::text FROM rkv.dispatch_claim c ORDER BY tenant,action_id';
+
+// Simulate an older restore in a separate database. The claim archive and
+// local receiver survive independently of the database being restored.
+function olderRestore(archive,claims,expectedClaims,scenario) {
+  const {SandboxDesk}=require('../lab/destination.cjs');
+  const receiver=join(root,scenario+'.sqlite');
+  const key='A/i1/C1/desk/internal_review';
+  const payload={tenant:'demo',kind:'internal_review',customer:'C1',incident:'i1',
+    orderIds:['K1'],exposureCents:12345};
+  const desk=new SandboxDesk(receiver);
+  try {
+    desk.create(key,scenario==='receiver-mismatch' ? {...payload,exposureCents:12346} : payload);
+  } finally {desk.close();}
+
+  const target='before_claim';
+  const restored=(q,user=admin)=>run('psql',args,{...db(user),PGDATABASE:target},q);
+  const restore=file=>run('pg_restore',['-w','--single-transaction','-d',target,file],db());
+  const start=Date.now();
+  sql('CREATE DATABASE before_claim WITH ALLOW_CONNECTIONS false;');
+  sql('REVOKE CONNECT ON DATABASE before_claim FROM PUBLIC; ALTER DATABASE before_claim ALLOW_CONNECTIONS true;');
+  restore(archive);
+  assert.equal(restored("SELECT has_database_privilege('sender2',current_database(),'CONNECT');"),'f');
+  const countClaims=()=>Number(restored('SELECT count(*) FROM rkv.dispatch_claim;'));
+  const before=countClaims();
+  assert.equal(before,0);
+  // Negative control under the administrator connection. Never dispatch.
+  assert.equal(restored("BEGIN; SET LOCAL SESSION AUTHORIZATION sender2; "+claim('a1')+" ROLLBACK;"),'t');
+  restore(claims);
+  if(scenario==='changed-claimant')
+    restored("UPDATE rkv.dispatch_claim SET claimed_by='sender3' WHERE action_id='a1';");
+  function hold(reason) {
+    assert.equal(restored(`SELECT count(*) FROM pg_roles WHERE rolcanlogin
+      AND pg_has_role(oid,'rkv_dispatch','USAGE') AND NOT rolsuper
+      AND has_database_privilege(oid,current_database(),'CONNECT')`),'0');
+    assert.equal(restored('SELECT count(*) FROM rkv.receipt;'),'0');
+    assert.equal(restored('SELECT count(*) FROM rkv.outcome;'),'0');
+    sql('DROP DATABASE before_claim;');
+    return {scenario,reason};
+  }
+  if(restored(claimInventory)!==expectedClaims) return hold('claim mismatch');
+  const operation=`SELECT concat_ws('/',tenant,incident,customer_id,destination,kind)
+    FROM rkv.dispatch_claim WHERE tenant='A' AND action_id=`;
+  const readback=new SandboxDesk(receiver);
+  try {
+    const accepted=restored(operation+"'a1'");
+    const unresolved=restored(operation+"'a2'");
+    assert.equal(accepted,key);
+    assert.equal(unresolved,'A/i2/C1/desk/internal_review');
+    const found=readback.lookup(accepted);
+    if(!require('node:util').isDeepStrictEqual(found,{id:'SD-1',key,payload}))
+      return hold('receiver mismatch');
+    assert.equal(readback.lookup(unresolved),null);
+    assert.equal(readback.count(),1);
+    // Synthetic receipt only. The unmatched claim stays reserved for review.
+    restored("BEGIN; SET LOCAL SESSION AUTHORIZATION checker; "+
+      receipt('a1').replace('desk-a1',found.id).replace('{"test":true}',JSON.stringify(found.payload))+" COMMIT;");
+  } finally {readback.close();}
+  const recoveredClaims=countClaims()-before;
+  assert.equal(recoveredClaims,2);
+  const matched=Number(restored('SELECT count(*) FROM rkv.receipt;'));
+  assert.equal(matched,1);
+  assert.equal(restored('SELECT action_id,external_id FROM rkv.receipt;'),'a1|SD-1');
+  assert.equal(restored('SELECT count(*) FROM rkv.trusted_outcome;'),'0');
+  sql('GRANT CONNECT ON DATABASE before_claim TO sender2;');
+  assert.equal(restored(claim('a1')+claim('a2'),'sender2'),'f\nf');
+  sql('DROP DATABASE before_claim;');
+  return {elapsedMs:Date.now()-start,recoveredClaims,matched,held:recoveredClaims-matched};
+}
+
 async function trial() {
   const version=run('postgres',['--version']);
   assert.match(version,/PostgreSQL\) (16|17)\./);
@@ -167,6 +238,8 @@ async function trial() {
     sql(restore);
   }
   checks.push('Two readers see the same work. Revoked bindings, revoked memberships and disabled reviewer login block claims.');
+  const archive=join(root,'before-claim.dump');
+  run('pg_dump',['-w','-Fc','-f',archive],db());
   const winner=client('claim_winner','sender2','BEGIN; '+claim('a1'),true);
   await waitFor('claim_winner');
   const competitor=client('claim_loser','sender3','BEGIN; '+claim('a1'),true);
@@ -174,13 +247,32 @@ async function trial() {
   await waitFor('claim_loser',"(state='idle in transaction' OR "+blockedBy('claim_winner')+")");
   assert.equal(await winner('COMMIT;'),'t');
   assert.equal(await competitor('COMMIT;'),'f');
+  const dumpClaims=file=>run('pg_dump',['-w','-Fc','-t','rkv.dispatch_claim','--data-only','-f',file],db());
+  const partial=join(root,'partial.dump');
+  dumpClaims(partial);
   assert.equal(sql("BEGIN; "+claim('a2')+" ROLLBACK;",'sender2'),'t');
   assert.equal(sql(claim('a2'),'sender3'),'t');
   assert.equal(sql(pending,'sender2'),'a1\na2'); // Observation alone does not reserve a send.
   checks.push('Two dispatch transactions overlap. One wins a1. Rolled-back a2 is claimable again.');
+  const expectedClaims=sql(claimInventory);
+  const complete=join(root,'claims.dump');
+  dumpClaims(complete);
+  for(const scenario of ['partial','changed-claimant','receiver-mismatch']) {
+    const held=olderRestore(archive,scenario==='partial'?partial:complete,expectedClaims,scenario);
+    assert.deepEqual(held,{scenario,reason:scenario==='receiver-mismatch'?'receiver mismatch':'claim mismatch'});
+    checks.push('Dispatch stayed disabled with no receipt or outcome for '+scenario);
+  }
+  const recovery=olderRestore(archive,complete,expectedClaims,'healthy');
+  assert.equal(recovery.recoveredClaims,2);
+  checks.push('Pre-claim restore fenced until both reservations recovered and receiver checked');
+  const staleRead='BEGIN ISOLATION LEVEL REPEATABLE READ; ';
+  await client('stale_receipt','checker',staleRead+receipt('a1'))('',/42501/);
   sql(receipt('a1'),'checker');
   assert.equal(sql('SELECT count(*) FROM rkv.outcome;','observer'),'0');
-  sql("INSERT INTO rkv.outcome(tenant,action_id,source_ref,result,observed_at) VALUES('A','a1','source1','completed',now());",'observer');
+  const observation="INSERT INTO rkv.outcome(tenant,action_id,source_ref,result,observed_at) VALUES('A','a1','source1','completed',now());";
+  await client('stale_outcome','observer',staleRead+observation)('',/42501/);
+  sql(observation,'observer');
+  checks.push('Receipt and outcome writers reject stale transaction snapshots');
   const interrupted=client('inflight','checker','BEGIN; '+receipt('a2'),true);
   await waitFor('inflight');
   assert.equal(sql(pending,'sender2'),'a2');
@@ -188,11 +280,14 @@ async function trial() {
   await interrupted('SELECT 1;',/connection|terminat|server closed/i);
   await boot();
   assert.match(readFileSync(data+'.log','utf8'),/automatic recovery in progress|redo starts at/);
-  function verify() {
+  function verify(disputed=false) {
     assert.equal(sql(source,'writer'),'1|12345');
     assert.equal(sql(source,'other'),'0|');
     assert.equal(sql(pending,'sender'),'');
-    assert.equal(sql(pending,'sender2'),'a2');
+    assert.equal(sql(pending,'sender2'),disputed?'':'a2');
+    assert.equal(sql('SELECT count(*) FROM rkv.trusted_outcome;','observer'),disputed?'0':'1');
+    assert.equal(sql('SELECT action_id,external_id FROM rkv.dispute ORDER BY action_id;','checker'),
+      disputed?'a1|desk-a1\na2|desk-a1':'');
     assert.equal(sql('SELECT action_id,external_id,verifier FROM rkv.receipt;','checker'),'a1|desk-a1|checker');
     assert.equal(sql('SELECT action_id,result,observed_by FROM rkv.outcome;','observer'),'a1|completed|observer');
     assert.equal(sql('SELECT action_id,claimed_by FROM rkv.dispatch_claim ORDER BY action_id;','sender2'),'a1|sender2\na2|sender3');
@@ -202,6 +297,11 @@ async function trial() {
   }
   verify();
   checks.push('Immediate server stop and WAL recovery retain the committed receipt only. No completion inferred.');
+  // A second claim reports the first receipt. Retain the observation, remove credit.
+  const collision=receipt('a2').replace('desk-a2','desk-a1');
+  sql(collision+collision,'checker');
+  verify(true);
+  checks.push('Duplicate receipt reports hold both claims and remove trusted outcome credit');
   run('pg_dumpall',['-w','--roles-only','--no-role-passwords','-f',join(root,'roles.sql')],db());
   run('pg_dump',['-w','-Fc','-f',join(root,'data.dump')],db());
   const backup=join(root,'basebackup');
@@ -214,7 +314,7 @@ async function trial() {
   data=backup;
   await boot();
   assert.equal(sql('SHOW data_directory;'),require('node:fs').realpathSync(backup));
-  verify();
+  verify(true);
   checks.push('Physical base backup, manifest verification and independent boot preserve checked invariants');
   control('-m','fast','stop');
   await init('restored');
@@ -228,15 +328,22 @@ async function trial() {
     delete credentials[login];
     sql("ALTER ROLE "+login+" PASSWORD '"+pass(login)+"';");
   }
-  verify();
+  verify(true);
   checks.push('Logical restore in a distinct empty cluster with fresh trial passwords preserves checked invariants');
+  // A later distinct receipt must not silently clear the manual dispute.
+  sql(receipt('a2'),'checker');
+  await client('held_outcome','observer',
+    "INSERT INTO rkv.outcome(tenant,action_id,source_ref,result,observed_at) VALUES('A','a2','source2','completed',now());")('',/23514/);
+  assert.equal(sql('SELECT count(*) FROM rkv.outcome;','observer'),'1');
+  assert.equal(sql('SELECT count(*) FROM rkv.trusted_outcome;','observer'),'0');
+  checks.push('Restored disputes prevent new outcomes even after a distinct receipt arrives');
   await client('claim_override','sender2',
     "INSERT INTO rkv.dispatch_claim(tenant,action_id,claimed_by) VALUES('A','expired','sender3');")('',/42501/);
   await client('actor_override','planner2',
     intent('forged','i5').replace('kind,digest', 'kind,proposer,digest').replace("',repeat(", "','planner',repeat("))('',/42501/);
   sql(intent('old','i4')+intent('awaiting','i5'),'planner');
   sql(approve('old'),'reviewer');
-  assert.equal(sql(pending,'sender3'),'a2\nold');
+  assert.equal(sql(pending,'sender3'),'old');
   const updated=structuredClone(pair);
   updated.pin.captured_at=new Date(now-30000).toISOString();
   updated.pin.orders.snapshot_id='o2';
@@ -272,7 +379,7 @@ async function trial() {
   assert.equal(sql("SELECT count(*) FROM rkv.dispatch_claim WHERE incident='i4';",'sender2'),'1');
   assert.equal(sql("SELECT count(*) FROM rkv.approval WHERE action_id IN ('old','new');",'reviewer'),'2');
   checks.push('Unclaimed work requires fresh approval on a distinct revision. A claim permanently excludes another admission.');
-  console.log(JSON.stringify({version,checks,externalWrites:0},null,2));
+  console.log(JSON.stringify({version,checks,recovery,externalWrites:0},null,2));
 }
 trial().catch(error=>{console.error(error);process.exitCode=1;}).finally(()=>{
   for(const child of clients)child.kill();

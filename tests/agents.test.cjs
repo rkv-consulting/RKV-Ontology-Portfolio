@@ -111,3 +111,13 @@ test('offline evaluation measures proposals, blocks invented evidence and stops 
     costMicros:12,latencyMs:40,total:5
   });
 });
+
+test('offline evaluation rejects unrepresentable aggregate latency',()=>{
+  const {evaluate}=require('../lab/evaluation.cjs');
+  const view=assessment();
+  const fixture={view,expected:['C9','C7'],response:proposed(view),costMicros:1};
+  const limit=Number.MAX_SAFE_INTEGER;
+  const cases=[{...fixture,latencyMs:limit},{...fixture,latencyMs:1}];
+  assert.equal(evaluate(cases,{enabled:true,budgetMicros:1}).latencyMs,limit);
+  assert.throws(()=>evaluate(cases,{enabled:true,budgetMicros:2}),/Aggregate latency exceeds safe integer range/);
+});

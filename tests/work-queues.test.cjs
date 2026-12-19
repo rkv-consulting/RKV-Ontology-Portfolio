@@ -197,7 +197,7 @@ test('manufacturing gates reservations on lot quality and shared inventory', () 
     tenant: T,
     manufacturing: {
       lots: [
-        lot('L1', 'A', 'pass'),
+        {...lot('L1', 'A', 'pass'), onHand: 5},
         lot('L2', 'A', 'hold'),
         lot('L3', 'A', 'fail'),
         lot('L4', 'A', 'maybe'),
@@ -362,4 +362,45 @@ test('shift evidence matches authorized role and excludes foreign counts, even i
   assert.equal(evidence(input,actor).groups.length,1);
   assert.throws(()=>evidence(input,{...actor,active:false}),/denied/);
   assert.throws(()=>evidence(input,{...actor,tenant:'demo-other'}),/denied/);
+});
+
+test('timed slots use directional travel evidence and allow exact arrival',()=>{
+  const slots=[
+    {id:'A',tenant:T,capacity:1,technicianId:'Tech',startMinute:540,endMinute:570,siteId:'East',travelTo:{West:20}},
+    {id:'B',tenant:T,capacity:1,technicianId:'Tech',startMinute:580,endMinute:610,siteId:'West'}
+  ];
+  const requests=slots.map(slot=>({id:'R'+slot.id,tenant:T,slotId:slot.id,eligible:true,declined:false}));
+  const run=()=>buildQueues({scope:'demo',tenant:T,fieldService:{slots,requests}}).queues.fieldService.items;
+  assert.deepEqual(run().map(r=>r.decision),['BOOKED','WAITLIST']);
+  slots[1].startMinute=590;
+  assert.deepEqual(run().map(r=>r.decision),['BOOKED','BOOKED']);
+  requests.reverse();
+  assert.deepEqual(run().map(r=>r.decision),['BOOKED','BOOKED']);
+  delete slots[0].travelTo;
+  assert.equal(run()[1].reason,'MISSING_TRAVEL_TIME');
+});
+
+test('stock in another lot cannot cover a reservation for an empty lot',()=>{
+  const lots=[
+    {id:'Empty',tenant:T,sku:'A',quality:'pass',onHand:0},
+    {id:'Full',tenant:T,sku:'A',quality:'pass',onHand:5}
+  ];
+  const input={scope:'demo',tenant:T,manufacturing:{lots,
+    inventory:[{tenant:T,sku:'A',onHand:5}],
+    reservations:[{id:'first',tenant:T,sku:'A',lotId:'Empty',qty:1},
+      {id:'second',tenant:T,sku:'A',lotId:'Full',qty:1}]}};
+  assert.deepEqual(buildQueues(input).queues.manufacturing.items.map(r=>r.decision),['SHORT','HOLD']);
+  delete lots[0].onHand;
+  assert.equal(buildQueues(input).queues.manufacturing.items[0].reason,'UNKNOWN_LOT_INVENTORY');
+});
+
+test('mixed timed and capacity-only slots require schedule review',()=>{
+  const slots=[
+    {id:'A',tenant:T,capacity:1,technicianId:'Tech',startMinute:540,endMinute:570,siteId:'East'},
+    {id:'B',tenant:T,capacity:1}
+  ];
+  const requests=slots.map(slot=>({id:'R'+slot.id,tenant:T,slotId:slot.id,eligible:true,declined:false}));
+  const queue=buildQueues({scope:'demo',tenant:T,fieldService:{slots,requests}}).queues.fieldService;
+  assert.deepEqual(queue.items.map(r=>r.reason),['MIXED_SLOT_MODES','MIXED_SLOT_MODES']);
+  assert.deepEqual(queue.slots.map(r=>r.booked),[0,0]);
 });

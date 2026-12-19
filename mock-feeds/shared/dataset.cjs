@@ -99,6 +99,12 @@ function syntheticTuples(seed, count) {
 }
 
 function loadWorld({dataset = 'incident', seed = 42, count = 30, capturedAt} = {}) {
+  if (dataset === 'incident-reassigned') {
+    // Move K3 before manifest generation. Both customers already have support records.
+    const moved = INCIDENT_COMMITMENTS.map(([id, customer, ...rest]) =>
+      [id, id === 'K3' ? 'C7' : customer, ...rest]);
+    return buildWorld('incident', moved, INCIDENT_ACCOUNTS, capturedAt);
+  }
   if (dataset === 'incident') {
     return buildWorld('incident', INCIDENT_COMMITMENTS, INCIDENT_ACCOUNTS, capturedAt);
   }
@@ -106,7 +112,7 @@ function loadWorld({dataset = 'incident', seed = 42, count = 30, capturedAt} = {
     const {commitments, accounts} = syntheticTuples(seed, count);
     return buildWorld('synthetic-s' + seed + '-n' + count, commitments, accounts, capturedAt);
   }
-  throw Error('Unknown dataset "' + dataset + '". Use incident or synthetic.');
+  throw Error('Unknown dataset "' + dataset + '". Use incident, incident-reassigned or synthetic.');
 }
 
 module.exports = {loadWorld, hourToIso, isoToHour, isIsoTimestamp, HOUR_MS, TENANT, TIME_ORIGIN, CAPTURED_AT};
