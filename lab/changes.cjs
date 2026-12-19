@@ -20,6 +20,46 @@ class ChangeIndex {
       CREATE INDEX IF NOT EXISTS by_owner ON promises(customer);
       CREATE TABLE IF NOT EXISTS decisions(id TEXT PRIMARY KEY,customer TEXT,cents INTEGER,decision TEXT) STRICT;
       CREATE TEMP TABLE dirty(id TEXT PRIMARY KEY) STRICT;`);
+    this.#upgrade();
+  }
+  // Exposure per customer and decision. Triggers on decisions keep only the
+  // touched groups current inside the writer's transaction; the named CHECK
+  // refuses any sum JavaScript cannot represent exactly, failing the statement
+  // so apply() rolls the whole page back.
+  #upgrade() {
+    const db=this.#db;
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      const found=db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='exposure'").get();
+      // A missing trigger can leave an existing summary stale across a restart.
+      const intact=found && db.prepare(`SELECT count(*) AS n FROM sqlite_master
+        WHERE type='trigger' AND tbl_name='decisions'
+          AND name IN ('exposure_add','exposure_drop','exposure_edit')`).get().n===3;
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS exposure(customer TEXT NOT NULL,decision TEXT NOT NULL,
+          count INTEGER NOT NULL,cents INTEGER NOT NULL,
+          CONSTRAINT unsafe_exposure CHECK(count>0 AND cents BETWEEN 0 AND ${Number.MAX_SAFE_INTEGER}),
+          PRIMARY KEY(customer,decision)) STRICT, WITHOUT ROWID;
+        CREATE TRIGGER IF NOT EXISTS exposure_add AFTER INSERT ON decisions BEGIN
+          INSERT INTO exposure VALUES(new.customer,new.decision,1,new.cents)
+          ON CONFLICT DO UPDATE SET count=count+1,cents=cents+excluded.cents;
+        END;
+        CREATE TRIGGER IF NOT EXISTS exposure_drop AFTER DELETE ON decisions BEGIN
+          DELETE FROM exposure WHERE customer=old.customer AND decision=old.decision AND count=1;
+          UPDATE exposure SET count=count-1,cents=cents-old.cents
+          WHERE customer=old.customer AND decision=old.decision;
+        END;
+        CREATE TRIGGER IF NOT EXISTS exposure_edit AFTER UPDATE ON decisions BEGIN
+          SELECT RAISE(ABORT,'decisions are replaced, not updated');
+        END;`);
+      if(!intact) db.exec(`DELETE FROM exposure; INSERT INTO exposure SELECT customer,decision,count(*),sum(cents)
+        FROM decisions GROUP BY customer,decision;`);
+      db.exec('COMMIT');
+    } catch(e) {db.exec('ROLLBACK');this.#db.close();throw e;}
+  }
+  exposure() {
+    return this.#db.prepare('SELECT customer,decision,count,cents FROM exposure ORDER BY customer,decision')
+      .all().map(r=>({...r}));
   }
   close(){this.#db.close();}
   rows(){return this.#db.prepare('SELECT * FROM decisions ORDER BY id').all().map(r=>({...r}));}
