@@ -65,15 +65,100 @@ if(require.main===module) {
   const input=sample();
   console.log(render(input,{active:true,tenant:input.tenant,role:'supervisor'},Date.parse('2026-12-18T14:00:00Z'),'America/New_York'));
 }
+// Fingerprint of exactly what a principal may see. The page embeds it and
+// /shift/access returns it for the current principal, so any role, tenant or
+// row change is a mismatch. It carries no evidence of its own.
+function scopeKey(data) {
+  return require('node:crypto').createHash('sha256').update(JSON.stringify(data)).digest('hex');
+}
+// Client guard for a page left open. Must contain no "<" or "$" (raw script
+// text, string replacement). No timers or polling: the server is asked only
+// when a person opens a row, and the page reloads only on return to the tab.
+const GUARD=`
+addEventListener('pagehide', () => document.documentElement.replaceChildren());
+addEventListener('pageshow', event => { if (event.persisted) location.reload(); });
+const granted = new Set();
+let generation = 0, busy = false, dead = false, hidden = false;
+const rows = () => document.querySelector('main');
+function clearTenant() {
+  const label = document.querySelector('h1 + p');
+  if (label) label.remove();
+}
+function closeRow(details) {
+  granted.delete(details);
+  details.removeAttribute('data-confirmed');
+}
+const detailsOf = node => node && node.tagName === 'DETAILS' ? node : null;
+function stale(download = false) {
+  dead = true; granted.clear(); clearTenant();
+  const main = rows(); if (!main) return;
+  const note = document.createElement('p');
+  note.setAttribute('role', 'alert'); note.tabIndex = -1;
+  note.textContent = download ? 'Shift cleared for download. Reload to view current assignments.' : 'Access changed or could not be confirmed. Reload the page to continue.';
+  main.replaceChildren(note); note.focus();
+}
+async function current() {
+  try {
+    const response = await fetch('/shift/access', {cache: 'no-store', credentials: 'same-origin', redirect: 'error',
+      headers: {accept: 'application/json'}, signal: AbortSignal.timeout(8000)});
+    if (!response.ok) return false;
+    const body = await response.json();
+    return body !== null && typeof body === 'object' && body.key === KEY;
+  } catch { return false; }
+}
+function reveal(details) {
+  if (dead || hidden || busy) return;
+  busy = true; details.setAttribute('aria-busy', 'true');
+  const asked = generation;
+  current().then(ok => {
+    busy = false; details.removeAttribute('aria-busy');
+    if (asked !== generation || hidden || dead) return;
+    if (!ok) return stale();
+    granted.add(details);
+    details.setAttribute('data-confirmed', '');
+    details.open = true;
+  });
+}
+addEventListener('click', event => {
+  // The browser handles the attachment independently. Retire this view
+  // synchronously, including any row check still waiting on a reply.
+  if (event.target?.closest?.('a[download]')) {
+    stale(true);
+    return;
+  }
+  const summary = event.target && event.target.closest ? event.target.closest('summary') : null;
+  const details = summary && detailsOf(summary.parentElement);
+  if (!details) return;
+  if (details.open) { closeRow(details); return; }
+  event.preventDefault(); reveal(details);
+}, true);
+addEventListener('toggle', event => {
+  const details = detailsOf(event.target);
+  if (!details) return;
+  // Read the live state: toggle tasks can arrive after a later change.
+  if (!details.open) { closeRow(details); return; }
+  if (granted.has(details)) return;
+  details.open = false; reveal(details);
+}, true);
+addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'hidden') {
+    hidden = true; generation++; granted.clear(); clearTenant();
+    const main = rows(); if (main) main.replaceChildren();
+  } else if (hidden) location.reload();
+});
+`;
 function renderSession(input,principal,instant,zone='UTC') {
   // no-store alone does not prevent browser history restoring a live DOM.
   // Install before the first record, discard the old DOM on departure and
-  // require a new authorization decision when a frozen page returns.
-  const guard=`<script>
-addEventListener('pagehide', () => document.documentElement.replaceChildren());
-addEventListener('pageshow', event => { if (event.persisted) location.reload(); });
-</script>`;
-  return page(evidence(input,principal),instant,zone,'/shift.json')
-    .replace('</style>', '</style>'+guard);
+  // require a new authorization decision when a frozen page returns. A page
+  // left open asks the server again before each row is opened, clears its rows
+  // when the scope no longer matches or the check fails, and clears them when
+  // the tab is hidden, reloading on return.
+  const data=evidence(input,principal);
+  // A native open can paint before its toggle event. Hide the detail
+  // paragraphs even with scripting disabled until the access check succeeds.
+  const mask='<style>details:not([data-confirmed]) > p{display:none}</style>';
+  const guard=mask+'<script>\nconst KEY='+JSON.stringify(scopeKey(data))+';'+GUARD+'</script>';
+  return page(data,instant,zone,'/shift.json').replace('</style>',()=>'</style>'+guard);
 }
-module.exports={evidence,render,renderSession,sample};
+module.exports={evidence,render,renderSession,sample,scopeKey};

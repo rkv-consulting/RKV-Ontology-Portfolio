@@ -245,7 +245,7 @@ test('invalid download queries retain generic JSON errors',()=>{
 });
 
 function withoutGuard(html) {
-  return html.replace(/<script>[^<]*<\/script>/,'');
+  return html.replace('<style>details:not([data-confirmed]) > p{display:none}</style>','').replace(/<script>[^<]*<\/script>/,'');
 }
 
 test('discard old shift evidence before history restore and reload only on persisted show',()=>{
