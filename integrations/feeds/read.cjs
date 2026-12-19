@@ -68,6 +68,8 @@ async function request(feed, url, s) {
     if (attempt > 0) await s.sleep(Math.min(s.maxWaitMs, Math.max(s.backoffMs * 2 ** (attempt - 1), last.retryAfterMs ?? 0)));
     const remaining = s.deadlineAt - Date.now();
     if (remaining <= 0) throw new FeedProblem('deadline_exceeded', feed + ' feed did not finish within ' + s.deadlineMs + ' ms');
+    // Opt-in gate run before every attempt, retries included. Absent for existing callers.
+    if (s.beforeRequest) s.beforeRequest();
     let response;
     try {
       response = await fetch(url, {
@@ -130,6 +132,8 @@ async function readFeed(feed, baseUrl, options = {}) {
     if (!(Number.isFinite(s[name]) && s[name] > 0)) throw Error(name + ' must be a positive number');
   }
   if (!(Number.isSafeInteger(s.retries) && s.retries >= 0 && s.retries <= 10)) throw Error('retries must be a whole number from 0 to 10');
+  if (s.beforeRequest !== undefined && typeof s.beforeRequest !== 'function') throw Error('beforeRequest must be a function');
+  if (s.beforeRequest && s.getJson) throw Error('beforeRequest cannot be combined with getJson');
   s.deadlineAt = Date.now() + s.deadlineMs;
   const base = localBase(feed, baseUrl);
   const idKey = ID_KEYS[feed];
