@@ -40,8 +40,20 @@ function createSync({orders,support,store,ownership,clock=Date.now,scenario={},t
   if(sources.some(s=>typeof s!=='string'||!/^http:\/\/127\.0\.0\.1:\d{1,5}$/.test(s)) || orders===support)
     throw Error('Expected two different local sources');
   const names=['orders','support'];
-  const links=validateAuthority(ownership);
-  const linkDigest=digest([...links].sort(([a],[b])=>a.localeCompare(b,'en')));
+  const resolve=typeof ownership==='function' ? ownership : null;
+  const fixed=resolve ? null : validateAuthority(ownership);
+  function authority() {
+    if(!resolve) return {links:fixed,expires:Infinity};
+    const {links,expires,revision}=resolve(clock());
+    if(!Number.isSafeInteger(expires)||expires<=clock()||!validIdDigest(revision))
+      throw Error('Invalid owner evidence');
+    return {links:validateAuthority(links),expires,revision};
+  }
+  function validIdDigest(value) { return typeof value==='string' && /^[a-f0-9]{64}$/.test(value); }
+  function identity({links,revision}) {
+    if(revision) return revision;
+    return digest([...links].sort(([a],[b])=>a.localeCompare(b,'en')));
+  }
   const config=structuredClone(scenario);
   let memory=null;
   let inFlight;
@@ -56,7 +68,7 @@ function createSync({orders,support,store,ownership,clock=Date.now,scenario={},t
     }
     return out.map(metadata);
   }
-  async function importFull(get) {
+  async function importFull(get,{links,expires},linkDigest) {
     const feeds=await Promise.all(names.map((name,i)=>readFeed(name,sources[i],
       {pageSize:100,maxPageRecords:100,maxRecords:10000,getJson:get})));
     const pin={tenant:'demo',linkDigest,orders:metadata(feeds[0].manifest),support:metadata(feeds[1].manifest),
@@ -72,10 +84,11 @@ function createSync({orders,support,store,ownership,clock=Date.now,scenario={},t
       throw Error('Ownership mismatch. Quarantine order assignments.');
     if(!isDeepStrictEqual(await versions(get),[pin.orders,pin.support]))
       throw Error('Sources changed before publication');
-    const asOf=clock(),validUntil=checkClock(pin,asOf,ageMs,skewMs);
+    const asOf=clock(),validUntil=Math.min(expires,checkClock(pin,asOf,ageMs,skewMs));
     return {pin,rows,asOf,validUntil};
   }
   async function refresh() {
+    const binding=authority(),linkDigest=identity(binding);
     const head=store.current('demo');
     const prior=head ? (memory?.version===head?memory.pair:store.load('demo',head)) : null;
     if(head && memory?.version!==head) stats.reloaded++;
@@ -84,14 +97,15 @@ function createSync({orders,support,store,ownership,clock=Date.now,scenario={},t
       if(useCache) {
         const v=await versions(get);
         if(isDeepStrictEqual(v,[prior.pin.orders,prior.pin.support])) {
-          const end=checkClock(prior.pin,clock(),ageMs,skewMs);
+          const end=Math.min(binding.expires,checkClock(prior.pin,clock(),ageMs,skewMs));
           if(prior.validUntil!==end) throw Error('Policy changed. Refresh source versions.');
           stats.hit++;
           return prior;
         }
       }
-      return importFull(get);
+      return importFull(get,binding,linkDigest);
     });
+    if(resolve && identity(authority())!==linkDigest) throw Error('Ownership changed during read');
     const version=pair===prior?head:store.publish(pair);
     if(pair!==prior) stats.imports++;
     if(store.current('demo')!==version) throw Error('Concurrent snapshot superseded this decision');
@@ -105,6 +119,8 @@ function createSync({orders,support,store,ownership,clock=Date.now,scenario={},t
     const {pair,version}=await inFlight;
     const asOf=clock();
     checkClock(pair.pin,asOf,ageMs,skewMs);
+    if(resolve && (identity(authority())!==pair.pin.linkDigest || asOf>=pair.validUntil))
+      throw Error('Ownership expired');
     if(store.current('demo')!==version) throw Error('Superseded decision');
     // Isolate the returned evidence from the private cache.
     return {...assess({...pair,pin:structuredClone(pair.pin),asOf},config),version};

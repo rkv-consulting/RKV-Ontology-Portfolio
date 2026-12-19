@@ -15,11 +15,11 @@ function stamp(x) {
 }
 function identity({rows,pin}) {
   const tenant = id(pin.tenant === undefined ? rows[0]?.tenant : pin.tenant);
-  const sources = ['orders','support'].map(name => {
+  const times = require('../lab/captures.cjs').captures(pin);
+  const sources = ['orders','support'].map((name,i) => {
     const f = pin[name];
     check(f.tenant === undefined || f.tenant === tenant,'Source tenant mismatch');
-    const captured = f.captured_at ?? pin.captured_at;
-    return [id(f.snapshot_id),id(f.batch_id),stamp(captured)];
+    return [id(f.snapshot_id),id(f.batch_id),times[i]];
   });
   check(Math.max(...sources.map(f=>f[2])) === stamp(pin.captured_at),'Capture mismatch');
   return {tenant,sources};

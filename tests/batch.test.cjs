@@ -324,3 +324,20 @@ test('site scope added after approval invalidates the old approvals even after r
   assert.equal(s.writes,0);
   assert.equal(s.desk.count(),0);
 });
+
+test('conditional receiver refuses one stale item and retains the other across restart',t=>{
+  const {ConditionalDesk}=require('../lab/destination.cjs');
+  const s=setup(t),file=s.file+'.conditional';
+  const current=key=>key.endsWith('C0')?'old':'new';
+  const desk=new ConditionalDesk(file,current);
+  const items=['C0','C1'].map(customer=>({key:'demo/test/internal_review/'+customer,
+    payload:{tenant:'demo',incident:'test',kind:'internal_review',customer},version:'old'}));
+  assert.deepEqual(desk.submit(items).map(x=>x.status),['ACCEPTED','REJECTED']);
+  desk.close();
+  const restored=new ConditionalDesk(file,current);
+  try {
+    assert.equal(restored.lookup(items[0].key).id,'SD-1');
+    assert.equal(restored.lookup(items[1].key),null);
+    assert.equal(restored.count(),1);
+  } finally {restored.close();}
+});

@@ -72,3 +72,30 @@ class SandboxDesk {
 }
 
 module.exports = {SandboxDesk};
+
+// Synthetic receiver. The version check and insert run synchronously in the
+// same JS turn. A lost reply is reconciled by lookup, never a second send.
+class ConditionalDesk extends SandboxDesk {
+  #current;
+  constructor(file,current) {
+    if(typeof current!=='function') throw Error('Expected receiver authority');
+    super(file);
+    this.#current=current;
+  }
+  create(key,payload,version) {
+    if(typeof version!=='string'||!version || this.#current(key)!==version)
+      throw Error('Assignment changed');
+    if(key!==['demo',payload.incident,'internal_review',payload.customer].join('/'))
+      throw Error('Wrong operation');
+    return super.create(key,payload);
+  }
+  submit(items) {
+    return items.map(({key,payload,version})=>{
+      try {return {key,status:'ACCEPTED',receipt:this.create(key,payload,version).id};}
+      catch(error) {
+        return {key,status:['Assignment changed','Wrong operation'].includes(error.message)?'REJECTED':'UNKNOWN'};
+      }
+    });
+  }
+}
+module.exports.ConditionalDesk=ConditionalDesk;

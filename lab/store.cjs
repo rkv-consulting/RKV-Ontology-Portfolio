@@ -46,11 +46,7 @@ function id(value) {
   ensure(typeof value==='string' && /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,49}$/.test(value),'Invalid identifier');
   return value;
 }
-function captures(pin) {
-  const times = ['orders','support'].map(feed=>Date.parse(pin[feed]?.captured_at ?? pin.captured_at));
-  ensure(Math.max(...times)===Date.parse(pin.captured_at),'Invalid capture times');
-  return times;
-}
+const {captures} = require('./captures.cjs');
 function tenantOf(pin) {
   return id(Object.hasOwn(pin,'tenant') ? pin.tenant : 'demo');
 }

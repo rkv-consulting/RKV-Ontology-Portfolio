@@ -28,21 +28,21 @@ BEGIN
     encode(sha256(convert_to((data - 'pin')::text,'UTF8')),'hex'));
   origin := (p->>'time_origin')::timestamptz;
   captured := (p->>'captured_at')::timestamptz;
-  SELECT * INTO old FROM rkv.snapshot WHERE tenant=t AND version=v;
+  SELECT * INTO old FROM rkv.active_snapshot WHERE tenant=t;
   IF FOUND THEN
-    IF old.published_at IS NULL OR old.source_pin IS DISTINCT FROM p THEN
-      RAISE EXCEPTION 'snapshot version conflict';
+    IF old.version=v THEN
+      IF old.source_pin IS DISTINCT FROM p THEN
+        RAISE EXCEPTION 'snapshot version conflict';
+      END IF;
+      RAISE NOTICE 'already published %',v;
+      RETURN;
     END IF;
-    RAISE NOTICE 'already published %',v;
-    RETURN;
+    IF coalesce((p #>> '{orders,captured_at}')::timestamptz,captured)<old.orders_at
+       OR coalesce((p #>> '{support,captured_at}')::timestamptz,captured)<old.support_at
+       OR (coalesce((p #>> '{orders,captured_at}')::timestamptz,captured)=old.orders_at
+       AND coalesce((p #>> '{support,captured_at}')::timestamptz,captured)=old.support_at)
+    THEN RAISE EXCEPTION 'stale or conflicting capture'; END IF;
   END IF;
-  SELECT * INTO old FROM rkv.snapshot WHERE tenant=t AND published_at IS NOT NULL
-    ORDER BY captured_at DESC LIMIT 1;
-  IF FOUND AND (captured <= old.captured_at OR EXISTS (
-    SELECT FROM unnest(ARRAY['orders','support']) AS f(feed)
-    WHERE coalesce((p->feed->>'captured_at')::timestamptz,captured)
-      < coalesce((old.source_pin->feed->>'captured_at')::timestamptz,old.captured_at)
-  )) THEN RAISE EXCEPTION 'stale or conflicting capture'; END IF;
 
   INSERT INTO rkv.snapshot(tenant,version,captured_at,valid_until,source_pin,
                           n_customers,n_resources,n_orders,n_tickets)

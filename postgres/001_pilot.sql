@@ -40,8 +40,24 @@ CREATE TABLE snapshot (
   n_tickets integer NOT NULL CHECK (n_tickets >= 0),
   published_at timestamptz,
   PRIMARY KEY (tenant, version),
-  UNIQUE (tenant, captured_at)
+  orders_at timestamptz NOT NULL,
+  support_at timestamptz NOT NULL,
+  CHECK (greatest(orders_at,support_at)=captured_at),
+  UNIQUE (tenant, orders_at, support_at)
 );
+CREATE FUNCTION capture_pair() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF NEW.source_pin #> '{orders,captured_at}' IS NULL AND
+     NEW.source_pin #> '{support,captured_at}' IS NULL THEN
+    NEW.orders_at := NEW.captured_at;
+    NEW.support_at := NEW.captured_at;
+  ELSE
+    NEW.orders_at := (NEW.source_pin #>> '{orders,captured_at}')::timestamptz;
+    NEW.support_at := (NEW.source_pin #>> '{support,captured_at}')::timestamptz;
+  END IF;
+  RETURN NEW;
+END $$;
+CREATE TRIGGER capture_pair BEFORE INSERT ON snapshot FOR EACH ROW EXECUTE FUNCTION capture_pair();
 CREATE TABLE customer (
   tenant text NOT NULL, version text NOT NULL, customer_id text NOT NULL,
   has_open_ticket boolean, -- Account flag only. This does not identify a ticket.
@@ -90,6 +106,11 @@ END $$;
 CREATE FUNCTION seal() RETURNS trigger LANGUAGE plpgsql
 SET search_path = pg_catalog, rkv, pg_temp AS $$
 BEGIN
+  PERFORM pg_advisory_xact_lock(hashtextextended('rkv-publish:' || NEW.tenant,0));
+  IF EXISTS (SELECT FROM snapshot WHERE tenant=NEW.tenant AND published_at IS NOT NULL
+             AND (orders_at>NEW.orders_at OR support_at>NEW.support_at)) THEN
+    RAISE EXCEPTION 'stale or conflicting capture';
+  END IF;
   IF OLD.published_at IS NOT NULL OR NEW.published_at IS NULL
     OR NEW.captured_at > clock_timestamp()
     OR NEW.n_customers <> (SELECT count(*) FROM customer WHERE tenant=NEW.tenant AND version=NEW.version)
@@ -97,15 +118,13 @@ BEGIN
     OR NEW.n_orders <> (SELECT count(*) FROM commitment WHERE tenant=NEW.tenant AND version=NEW.version)
     OR NEW.n_tickets <> (SELECT count(*) FROM ticket WHERE tenant=NEW.tenant AND version=NEW.version)
     THEN RAISE EXCEPTION 'invalid or incomplete publication' USING ERRCODE='23514'; END IF;
-  -- Include direct ingestion clients in the bridge's tenant publication order.
-  PERFORM pg_advisory_xact_lock(hashtextextended('rkv-publish:' || NEW.tenant,0));
   NEW.published_at := clock_timestamp();
   RETURN NEW;
 END $$;
 CREATE TRIGGER publish BEFORE UPDATE ON snapshot FOR EACH ROW EXECUTE FUNCTION seal();
 CREATE VIEW active_snapshot WITH (security_invoker=true) AS
   SELECT DISTINCT ON (tenant) * FROM snapshot WHERE published_at IS NOT NULL
-  ORDER BY tenant,captured_at DESC;
+  ORDER BY tenant,orders_at DESC,support_at DESC;
 
 -- Each immutable intent is a single internal review. A separate approver signs
 -- off on the exact digest and original actor. Only approved work is routable.
@@ -166,6 +185,34 @@ CREATE TABLE outcome (
   FOREIGN KEY (tenant,observed_by) REFERENCES principal(tenant,login)
 );
 
+-- Keep both claims visible even when a receiver reuses a receipt.
+CREATE TABLE dispute (
+ tenant text NOT NULL, action_id text NOT NULL, external_id text NOT NULL,
+ PRIMARY KEY(tenant,action_id,external_id),
+ FOREIGN KEY(tenant,action_id) REFERENCES dispatch_claim
+);
+CREATE FUNCTION check_receipt() RETURNS trigger LANGUAGE plpgsql
+SET search_path=pg_catalog,rkv,pg_temp AS $$
+DECLARE prior receipt%ROWTYPE;
+BEGIN
+  IF NEW.tenant IS DISTINCT FROM my_tenant() THEN RAISE EXCEPTION 'wrong tenant'; END IF;
+  PERFORM pg_advisory_xact_lock(hashtextextended('receipt:'||NEW.tenant,0));
+  FOR prior IN SELECT * FROM receipt WHERE tenant=NEW.tenant AND
+    (external_id=NEW.external_id OR action_id=NEW.action_id) LOOP
+    IF (prior.action_id,prior.external_id,prior.readback) IS DISTINCT FROM
+       (NEW.action_id,NEW.external_id,NEW.readback) THEN
+      INSERT INTO dispute VALUES (NEW.tenant,prior.action_id,prior.external_id),
+        (NEW.tenant,NEW.action_id,NEW.external_id) ON CONFLICT DO NOTHING;
+    END IF;
+  END LOOP;
+  IF FOUND THEN RETURN NULL; END IF;
+  RETURN NEW;
+END $$;
+CREATE TRIGGER verify_receipt BEFORE INSERT ON receipt FOR EACH ROW EXECUTE FUNCTION check_receipt();
+CREATE VIEW trusted_outcome WITH (security_invoker=true) AS
+ SELECT o.* FROM outcome o WHERE NOT EXISTS
+ (SELECT FROM dispute d WHERE d.tenant=o.tenant AND d.action_id=o.action_id);
+
 -- A new approval belongs to exactly one revision. Never overwrite history.
 -- A replacement must use the latest published source and a fresh digest.
 -- Shared transaction locks allow concurrent reviewers but exclude publication.
@@ -212,7 +259,7 @@ CREATE VIEW pending_review WITH (security_invoker=true) AS
   FROM intent i JOIN approval a USING(tenant,action_id)
   JOIN active_snapshot s USING(tenant,version)
   LEFT JOIN receipt r USING(tenant,action_id)
-  WHERE r.action_id IS NULL AND least(i.cutoff,s.valid_until)>clock_timestamp()
+  WHERE r.action_id IS NULL AND NOT EXISTS (SELECT FROM dispute d WHERE d.tenant=i.tenant AND d.action_id=i.action_id) AND least(i.cutoff,s.valid_until)>clock_timestamp()
     AND rkv.active_grant(i.tenant,i.proposer,'rkv_plan')
     AND rkv.active_grant(i.tenant,a.reviewer,'rkv_review');
 
@@ -239,7 +286,7 @@ DO $$
 DECLARE t text;
 BEGIN
   FOREACH t IN ARRAY ARRAY['snapshot','customer','resource','commitment','ticket',
-                            'intent','approval','dispatch_claim','receipt','outcome'] LOOP
+                            'intent','approval','dispatch_claim','receipt','outcome','dispute'] LOOP
     EXECUTE format('ALTER TABLE %I ENABLE ROW LEVEL SECURITY',t);
     EXECUTE format('ALTER TABLE %I FORCE ROW LEVEL SECURITY',t);
     EXECUTE format('CREATE POLICY scoped ON %I USING (tenant = (SELECT rkv.my_tenant()))
@@ -264,4 +311,7 @@ GRANT INSERT (tenant,action_id,external_id,readback) ON receipt TO rkv_verify;
 GRANT SELECT ON receipt TO rkv_verify,rkv_dispatch,rkv_outcome;
 GRANT SELECT ON outcome TO rkv_outcome;
 GRANT INSERT (tenant,action_id,source_ref,result,observed_at) ON outcome TO rkv_outcome;
+GRANT SELECT ON dispute TO rkv_verify,rkv_dispatch,rkv_outcome;
+GRANT INSERT ON dispute TO rkv_verify;
+GRANT SELECT ON trusted_outcome TO rkv_outcome;
 COMMIT;

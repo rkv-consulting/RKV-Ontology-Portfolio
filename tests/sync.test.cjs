@@ -136,3 +136,23 @@ test('pilot 9 verifies both tickets after a real desk process exit without dupli
   const initial=JSON.parse(fs.readFileSync(path.join(dir,'uncertain.json'),'utf8'));
   assert.equal(initial.actions.filter(a=>a.state==='UNKNOWN').length,1);
 });
+
+test('independent binding changes invalidate a warm decision at the exact effective instant',async t=>{
+  const {registry}=require('../lab/ownership.cjs');
+  const env=await sources(t), now=Date.parse(EARLY);
+  const entries=[...bindings(9)].map(([id,customer])=>({
+    tenant:'demo',id,customer,revision:'v1',from:now,to:now+60000
+  }));
+  const next=entries.map(r=>({...r,revision:'v2',from:r.to,to:r.to+60000}));
+  next[0].customer='C999';
+  assert.throws(()=>registry([...entries,entries[0]]),/Ambiguous/);
+  const sync=env.connect({ownership:registry([...entries,...next])});
+  const first=await sync.read();
+  env.offset(59999);
+  assert.equal((await sync.read()).version,first.version);
+  env.offset(60000);
+  await assert.rejects(sync.read(),/Ownership mismatch/);
+  assert.equal(env.head(),first.version);
+  env.offset(120000);
+  await assert.rejects(sync.read(),/Missing effective/);
+});
