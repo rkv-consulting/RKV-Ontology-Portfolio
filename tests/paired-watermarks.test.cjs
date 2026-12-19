@@ -231,3 +231,16 @@ test('watermarks are kept per tenant',t=>{
   assert.equal(store.current('demo'),priorVersion);
   expectOutcome(attempt(store,file,pair([60,65])),'HOLD');
 });
+
+for(const [fixed,next] of [['orders',[2,1]],['support',[3,0]]]) {
+  test('unchanged '+fixed+' must retain its manifest when peer advances',t=>{
+    const {store,file,priorVersion}=seeded(t,[2,0]);
+    const changed=pair(next);
+    changed.pin[fixed].snapshot_id='replacement';
+    const before=counts(file);
+    assert.throws(()=>store.publish(changed),/unchanged feed/i);
+    assert.equal(store.current('demo'),priorVersion);
+    assert.deepEqual(counts(file),before);
+    assert.notEqual(store.publish(pair(next)),priorVersion);
+  });
+}

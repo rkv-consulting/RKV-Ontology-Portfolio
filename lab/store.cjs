@@ -1,6 +1,7 @@
 'use strict';
 // Accept an already verified pair. This store retains the decision inputs,
 // not every raw upstream account or a second serialized copy of the orders.
+const {isDeepStrictEqual}=require('node:util');
 const {DatabaseSync} = require('node:sqlite');
 const {digest} = require('../integrations/http/pair.cjs');
 
@@ -123,9 +124,16 @@ class SnapshotStore {
       const previous=this.current(tenant);
       if(previous!==version) {
         if(previous!==null) {
-          const old=captures(this.#metadata(tenant,previous).pin);
+          const prior=this.#metadata(tenant,previous).pin;
+          const old=captures(prior);
           ensure(times.every((time,i)=>time>=old[i]),'Stale snapshot rollback');
           ensure(times.some((time,i)=>time>old[i]),'Conflicting snapshot at same capture time');
+          // Normalize legacy shared clocks without ignoring other manifest fields.
+          for(const [i,feed] of ['orders','support'].entries()) {
+            if(times[i]!==old[i]) continue;
+            ensure(isDeepStrictEqual({...prior[feed],captured_at:old[i]},
+              {...pin[feed],captured_at:times[i]}),'Conflicting manifest for unchanged feed');
+          }
         }
         this.#db.prepare('INSERT INTO snapshots VALUES(?,?,?,?,?)')
           .run(tenant,version,JSON.stringify(pin),asOf,validUntil);

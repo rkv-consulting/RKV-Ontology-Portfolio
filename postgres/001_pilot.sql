@@ -111,6 +111,16 @@ BEGIN
              AND (orders_at>NEW.orders_at OR support_at>NEW.support_at)) THEN
     RAISE EXCEPTION 'stale or conflicting capture';
   END IF;
+  -- Capture columns already normalize legacy shared timestamps.
+  IF EXISTS (SELECT FROM snapshot s WHERE s.tenant=NEW.tenant AND s.published_at IS NOT NULL
+    AND ((s.orders_at=NEW.orders_at AND
+          (s.source_pin #- '{orders,captured_at}' -> 'orders') IS DISTINCT FROM
+          (NEW.source_pin #- '{orders,captured_at}' -> 'orders'))
+      OR (s.support_at=NEW.support_at AND
+          (s.source_pin #- '{support,captured_at}' -> 'support') IS DISTINCT FROM
+          (NEW.source_pin #- '{support,captured_at}' -> 'support')))) THEN
+    RAISE EXCEPTION 'Conflicting manifest for unchanged feed';
+  END IF;
   IF OLD.published_at IS NOT NULL OR NEW.published_at IS NULL
     OR NEW.captured_at > clock_timestamp()
     OR NEW.n_customers <> (SELECT count(*) FROM customer WHERE tenant=NEW.tenant AND version=NEW.version)
