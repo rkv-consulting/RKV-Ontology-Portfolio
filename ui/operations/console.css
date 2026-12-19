@@ -4,9 +4,7 @@ h1{font-size:1.5rem;font-weight:580;letter-spacing:-.043em}
 h2{font-weight:560;letter-spacing:-.03em}
 header,nav{background:#0f0f0f}
 header{padding-inline:17px 21px;gap:20px}
-.logo{gap:9px}
-.logo svg:first-child{width:30px;height:30px}
-.logo svg:last-child{width:65px;height:23px}
+.logo svg{width:105px;height:37px}
 .avatar{background:#252525;border-color:#4a4a4a}
 .sim em{box-shadow:none}
 #company{font-weight:500}
@@ -119,7 +117,7 @@ td.id{color:var(--muted)}
 @media(min-width:1131px) and (max-width:1230px),(max-width:880px){.overviewGrid .badge{display:none}.overviewGrid .panehead{padding-inline:11px}.map .legend{font-size:.75rem}.metrics{gap:8px}.metric{padding:12px}.metric .mini{right:8px;bottom:12px}.map .zoom{right:8px}.map .zoom button{padding:4px}.panehead h2{font-size:.9rem}.timeline .segment button{padding:4px 6px}}
 @media(min-width:1131px) and (max-height:840px){:root{--plotH:268px;--g:12px}.chathead{min-height:53px}.metric{min-height:96px;padding-block:11px}.number{margin-block:6px}.toolbar{margin-bottom:12px}main{padding-top:15px}.panehead{padding-block:8px;min-height:49px}.compose{padding-bottom:9px}.user{margin-bottom:16px}}
 @media(max-width:890px){.overviewGrid,.analyticsGrid{grid-template-columns:minmax(0,1fr)}.analyticsGrid .ranking{grid-column:auto}.analyticsGrid .distributionBody{height:auto}.map .surface{padding-bottom:28px}.overviewGrid .map{height:clamp(305px,55vw,400px)}.metric .mini{bottom:10px;width:20%;right:8px}.plotShell{flex-basis:275px}.analyticsGrid .timeline{min-height:0}}
-@media(max-width:760px){header{padding-inline:11px;gap:10px}.logo svg:first-child{width:25px}.logo svg:last-child{width:52px}.logo{gap:5px}main{padding:15px 12px 72px}nav .active:before{display:none}.toolbar{margin-bottom:12px;gap:11px}.metric{min-height:97px}.number{font-size:1.5rem}.metrics{gap:9px}.metric .mini{width:26%;right:9px;bottom:10px}.metric small{font-size:.75rem}.metric .top{font-size:.82rem}.overviewGrid .map{height:clamp(305px,82vw,402px)}.panehead{gap:6px;padding:10px}.overviewGrid .panehead{padding-inline:9px}.toolbar h1{font-size:1.33rem}.tools{margin-left:auto}.tools button{font-size:.8rem}.dataPoint{width:17px;height:17px}.timeline .panehead{gap:4px}.rankLine{font-size:.82rem;grid-template-columns:98px 1fr 68px}.rankLine b{font-size:.78rem}.map .legend{left:8px!important}.analyticsGrid .plotShell{flex-basis:268px}.plotView{margin-left:35px}.tooltip{max-width:120px}}
+@media(max-width:760px){header{padding-inline:11px;gap:10px}main{padding:15px 12px 72px}nav .active:before{display:none}.toolbar{margin-bottom:12px;gap:11px}.metric{min-height:97px}.number{font-size:1.5rem}.metrics{gap:9px}.metric .mini{width:26%;right:9px;bottom:10px}.metric small{font-size:.75rem}.metric .top{font-size:.82rem}.overviewGrid .map{height:clamp(305px,82vw,402px)}.panehead{gap:6px;padding:10px}.overviewGrid .panehead{padding-inline:9px}.toolbar h1{font-size:1.33rem}.tools{margin-left:auto}.tools button{font-size:.8rem}.dataPoint{width:17px;height:17px}.timeline .panehead{gap:4px}.rankLine{font-size:.82rem;grid-template-columns:98px 1fr 68px}.rankLine b{font-size:.78rem}.map .legend{left:8px!important}.analyticsGrid .plotShell{flex-basis:268px}.plotView{margin-left:35px}.tooltip{max-width:120px}}
 @media(max-width:420px){.metric .mini{width:22%;bottom:10px}.metric{padding:10px}.toolbar .tools{margin-left:0}.overviewGrid .map .zoom{right:6px}.map .zoom button{padding:4px}.mapSwitch button{padding:4px 6px}.map .legend{gap:6px}.yTick,.xTick{font-size:.75rem}.panehead .segment button{padding-inline:5px}header{gap:5px}.plotShell{padding:13px 12px}.timeline .panehead{padding-inline:10px}}
 @media(max-width:359px){.metric .mini{display:none}.map .legend span{gap:3px}.zoom button{padding:3px}.map .zoom{bottom:5px}.panehead h2{font-size:.82rem}.overviewGrid .panehead{gap:2px}.search{width:26px}.tools button{padding-inline:5px}.map .legend{gap:4px!important}.chathead{padding-inline:11px}.map .legend{bottom:10px!important}}
 
@@ -228,17 +226,17 @@ td .id{letter-spacing:.005em;color:#aaa}
 #company{max-width:116px}nav button{width:36px;height:36px}
 }
 @media(max-width:421px){.metric:last-child .mini{bottom:10px;width:18%}.legend span{gap:1px!important}.map .legend{gap:5px!important}.zoom button{padding:4px;min-width:24px}.zoom button svg{width:15px}.zoom{right:7px!important}}
-@media(max-width:363px){.map .legend{bottom:40px!important}.map .surface{padding-bottom:56px}.metric .mini{display:none}.legend span{gap:4px!important}#company{max-width:93px}.logo svg:first-child{display:none}}
+@media(max-width:363px){.map .legend{bottom:40px!important}.map .surface{padding-bottom:56px}.metric .mini{display:none}.legend span{gap:4px!important}#company{max-width:93px}}
 @media (prefers-reduced-motion:reduce){*{scroll-behavior:auto!important;animation:none!important}}
 
 .search{width:clamp(236px,21vw,350px);white-space:nowrap}
 header .floating{position:static;color:#101010;background:#f8f8f8;width:33px;height:33px;padding:6px;border-radius:5px;box-shadow:none}
 header .floating svg{width:19px}
-@media(max-width:1130px){header{gap:13px}.logo{gap:7px}#company{white-space:nowrap}}
+@media(max-width:1130px){header{gap:13px}#company{white-space:nowrap}}
 @media(max-width:845px){.search kbd{display:none}.search{width:196px}}
-@media(max-width:760px){.search{width:30px}header{gap:7px}header .floating{width:30px;height:30px}.logo{gap:5px}#company{max-width:none;padding-right:0}header .bell{padding:4px}}
-@media(max-width:425px){header .bell{display:none}header{gap:6px}#company{font-size:.78rem}.logo svg:first-child{width:22px}.logo svg:last-child{width:48px}}
-@media(max-width:360px){.logo svg:first-child{display:none}#company{font-size:.75rem}header{gap:4px;padding-inline:7px}header .avatar{width:29px;height:29px}}
+@media(max-width:760px){.search{width:30px}header{gap:7px}header .floating{width:30px;height:30px}#company{max-width:none;padding-right:0}header .bell{padding:4px}}
+@media(max-width:425px){header .bell{display:none}header{gap:6px}#company{font-size:.78rem}}
+@media(max-width:360px){#company{font-size:.75rem}header{gap:4px;padding-inline:7px}header .avatar{width:29px;height:29px}}
 
 .presets{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin:16px 0}
 .preset{border:1px solid #414141;border-radius:6px;padding:11px;display:grid;text-align:left;justify-content:stretch;gap:2px;background:#131313}
@@ -275,6 +273,6 @@ header .floating svg{width:19px}
 @media(max-width:347px){.tools{flex-wrap:wrap}.tools .btn{font-size:.76rem;gap:4px}.agentFocus .btn{padding-inline:8px}}
 
 .logo .brandLink{color:inherit;display:flex}
-.logo .brandLink svg:first-child{display:block;width:105px;height:34px}
-@media(max-width:720px){.logo .brandLink svg:first-child{width:76px;height:28px}}
-@media(max-width:380px){.logo .brandLink svg:first-child{width:61px;height:24px}}
+@media(max-width:760px){.logo svg{width:80px;height:29px}}
+@media(max-width:425px){.logo svg{width:73px;height:26px}}
+@media(max-width:379px){.logo svg{width:61px;height:22px}}
