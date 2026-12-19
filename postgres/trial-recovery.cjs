@@ -95,6 +95,60 @@ const receipt = id => "INSERT INTO rkv.receipt(tenant,action_id,external_id,read
 function approve(id,digest="a") {
   return "INSERT INTO rkv.approval(tenant,action_id,digest,proposer) VALUES('A','"+id+"',repeat('"+digest+"',64),'planner');";
 }
+// Simulate an older restore in a separate database. The claim archive and
+// local receiver survive independently of the database being restored.
+function olderRestore(archive) {
+  const {SandboxDesk}=require('../lab/destination.cjs');
+  const receiver=join(root,'receiver.sqlite');
+  const key='A/i1/C1/desk/internal_review';
+  const payload={tenant:'demo',kind:'internal_review',customer:'C1',incident:'i1',
+    orderIds:['K1'],exposureCents:12345};
+  const desk=new SandboxDesk(receiver);
+  try {desk.create(key,payload);} finally {desk.close();}
+  const claims=join(root,'claims.dump');
+  run('pg_dump',['-w','-Fc','-t','rkv.dispatch_claim','--data-only','-f',claims],db());
+  const target='before_claim';
+  const restored=(q,user=admin)=>run('psql',args,{...db(user),PGDATABASE:target},q);
+  const restore=file=>run('pg_restore',['-w','--single-transaction','-d',target,file],db());
+  const start=Date.now();
+  sql('CREATE DATABASE before_claim WITH ALLOW_CONNECTIONS false;');
+  sql('REVOKE CONNECT ON DATABASE before_claim FROM PUBLIC; ALTER DATABASE before_claim ALLOW_CONNECTIONS true;');
+  restore(archive);
+  assert.equal(restored("SELECT has_database_privilege('sender2',current_database(),'CONNECT');"),'f');
+  const countClaims=()=>Number(restored('SELECT count(*) FROM rkv.dispatch_claim;'));
+  const before=countClaims();
+  assert.equal(before,0);
+  // Negative control under the administrator connection. Never dispatch.
+  assert.equal(restored("BEGIN; SET LOCAL SESSION AUTHORIZATION sender2; "+claim('a1')+" ROLLBACK;"),'t');
+  restore(claims);
+  const operation=`SELECT concat_ws('/',tenant,incident,customer_id,destination,kind)
+    FROM rkv.dispatch_claim WHERE tenant='A' AND action_id=`;
+  const readback=new SandboxDesk(receiver);
+  try {
+    const accepted=restored(operation+"'a1'");
+    const unresolved=restored(operation+"'a2'");
+    assert.equal(accepted,key);
+    assert.equal(unresolved,'A/i2/C1/desk/internal_review');
+    const found=readback.lookup(accepted);
+    assert.deepEqual(found,{id:'SD-1',key,payload});
+    assert.equal(readback.lookup(unresolved),null);
+    assert.equal(readback.count(),1);
+    // Synthetic receipt only. The unmatched claim stays reserved for review.
+    restored("BEGIN; SET LOCAL SESSION AUTHORIZATION checker; "+
+      receipt('a1').replace('desk-a1',found.id).replace('{"test":true}',JSON.stringify(found.payload))+" COMMIT;");
+  } finally {readback.close();}
+  const recoveredClaims=countClaims()-before;
+  assert.equal(recoveredClaims,2);
+  const matched=Number(restored('SELECT count(*) FROM rkv.receipt;'));
+  assert.equal(matched,1);
+  assert.equal(restored('SELECT action_id,external_id FROM rkv.receipt;'),'a1|SD-1');
+  assert.equal(restored('SELECT count(*) FROM rkv.trusted_outcome;'),'0');
+  sql('GRANT CONNECT ON DATABASE before_claim TO sender2;');
+  assert.equal(restored(claim('a1')+claim('a2'),'sender2'),'f\nf');
+  sql('DROP DATABASE before_claim;');
+  return {elapsedMs:Date.now()-start,recoveredClaims,matched,held:recoveredClaims-matched};
+}
+
 async function trial() {
   const version=run('postgres',['--version']);
   assert.match(version,/PostgreSQL\) (16|17)\./);
@@ -167,6 +221,8 @@ async function trial() {
     sql(restore);
   }
   checks.push('Two readers see the same work. Revoked bindings, revoked memberships and disabled reviewer login block claims.');
+  const archive=join(root,'before-claim.dump');
+  run('pg_dump',['-w','-Fc','-f',archive],db());
   const winner=client('claim_winner','sender2','BEGIN; '+claim('a1'),true);
   await waitFor('claim_winner');
   const competitor=client('claim_loser','sender3','BEGIN; '+claim('a1'),true);
@@ -178,6 +234,8 @@ async function trial() {
   assert.equal(sql(claim('a2'),'sender3'),'t');
   assert.equal(sql(pending,'sender2'),'a1\na2'); // Observation alone does not reserve a send.
   checks.push('Two dispatch transactions overlap. One wins a1. Rolled-back a2 is claimable again.');
+  const recovery=olderRestore(archive);
+  checks.push('Pre-claim restore fenced until both reservations recovered and receiver checked');
   const staleRead='BEGIN ISOLATION LEVEL REPEATABLE READ; ';
   await client('stale_receipt','checker',staleRead+receipt('a1'))('',/42501/);
   sql(receipt('a1'),'checker');
@@ -292,7 +350,7 @@ async function trial() {
   assert.equal(sql("SELECT count(*) FROM rkv.dispatch_claim WHERE incident='i4';",'sender2'),'1');
   assert.equal(sql("SELECT count(*) FROM rkv.approval WHERE action_id IN ('old','new');",'reviewer'),'2');
   checks.push('Unclaimed work requires fresh approval on a distinct revision. A claim permanently excludes another admission.');
-  console.log(JSON.stringify({version,checks,externalWrites:0},null,2));
+  console.log(JSON.stringify({version,checks,recovery,externalWrites:0},null,2));
 }
 trial().catch(error=>{console.error(error);process.exitCode=1;}).finally(()=>{
   for(const child of clients)child.kill();
