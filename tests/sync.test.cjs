@@ -278,3 +278,45 @@ for(const lag of [true,false]) test('K3 reassignment invalidates approval throug
   assert.equal(writes,0);
   assert.equal(state,'BLOCKED');
 });
+
+test('manifest advances between import and publication, then dispatcher restarts',async t=>{
+  const {ReviewQueue}=require('../lab/queue.cjs');
+  const env=await sources(t);
+  let sync=env.connect(),writes=0;
+  const file=path.join(scratch(t),'queue.sqlite');
+  const open=()=>new ReviewQueue(file,{
+    read:()=>sync.read(),clock:env.clock,allow:(actor,role)=>actor===role,
+    isCurrent:v=>env.head()===v,desk:{async create(){writes++;}}
+  });
+  let queue=open();
+  t.after(()=>queue.close());
+  const {key,proposal}=await queue.propose('propose','C9');
+  queue.review('approve',key,proposal.token,true);
+  const oldHead=env.head();
+  env.offset(60000);
+  const replacement=ms=>env.replace('orders',{capturedAt:new Date(Date.parse(EARLY)+ms).toISOString()});
+  const first=await replacement(30000),second=await replacement(60000);
+  let reads=0;
+  const proxy=require('node:http').createServer(async(req,res)=>{
+    if(req.url==='/version') reads++;
+    const upstream=reads>=2?second:first;
+    const reply=await fetch(upstream+req.url,{headers:{authorization:req.headers.authorization}});
+    res.writeHead(reply.status,{'content-type':'application/json'});
+    res.end(await reply.text());
+  });
+  await new Promise(resolve=>proxy.listen(0,'127.0.0.1',resolve));
+  t.after(()=>proxy.close());
+  sync=env.connect({orders:'http://127.0.0.1:'+proxy.address().port});
+  await assert.rejects(queue.dispatch('dispatch',key),/Sources changed before publication/);
+  assert.equal(reads,2);
+  assert.equal(env.head(),oldHead);
+  assert.equal(writes,0);
+  assert.equal(queue.snapshot().actions[0].state,'QUEUED');
+  queue.close();
+  env.restart();
+  sync=env.connect({orders:second});
+  queue=open();
+  assert.equal(await queue.dispatch('dispatch',key),'BLOCKED');
+  assert.notEqual(env.head(),oldHead);
+  assert.equal(writes,0);
+});
