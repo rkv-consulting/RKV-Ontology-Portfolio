@@ -195,7 +195,11 @@ class SnapshotStore {
       this.#db.exec('COMMIT');
       return version;
     } catch(error) {
-      this.#db.exec('ROLLBACK');
+      // SQLite can end the transaction itself. Preserve the publication error.
+      if(this.#db.isTransaction) {
+        try { this.#db.exec('ROLLBACK'); }
+        catch { try { this.#db.close(); } catch {} }
+      }
       throw error;
     }
   }
