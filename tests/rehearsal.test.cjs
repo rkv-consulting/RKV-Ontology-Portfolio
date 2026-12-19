@@ -114,3 +114,29 @@ for(const fault of ['conflict','outage']){
     assert.equal(q.snapshot().actions[0].receipt,null);
   });
 }
+
+test('recovery files omit free-form event notes and retain audit identifiers',async t=>{
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'rkv-export-'));
+  t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const snapshot=ReviewQueue.prototype.snapshot;
+  t.mock.method(ReviewQueue.prototype,'snapshot',function(){
+    const data=snapshot.call(this);
+    return {...data,events:data.events.map(e=>({...e,detail:'INERT-NOTE-'+e.seq}))};
+  });
+  const out=path.join(dir,'run');
+  const raw=await rehearse(out);
+  assert.ok(raw.events.length>0);
+  assert.equal(raw.events[0].detail,'INERT-NOTE-'+raw.events[0].seq);
+  for(const phase of ['before-recovery','after-recovery']){
+    const read=ext=>fs.readFileSync(path.join(out,phase+ext),'utf8');
+    const html=read('.html'), json=read('.json');
+    assert.doesNotMatch(html,/INERT-NOTE/);
+    assert.doesNotMatch(json,/INERT-NOTE/);
+    const exported=JSON.parse(json);
+    assert.ok(exported.events.length>0);
+    assert.deepEqual(exported.events,raw.events.slice(0,exported.events.length)
+      .map(({seq,at,actor,event,key})=>({seq,at,actor,event,key})));
+    if(phase==='after-recovery') assert.equal(exported.events.length,raw.events.length);
+    assert.equal(exported.destinationCount,2);
+  }
+});

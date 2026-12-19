@@ -51,7 +51,9 @@ async function rehearse(dir) {
       const record={asOf:new Date(now).toISOString(),historical:historical.historical,
         forecast:view.forecast,...queue.snapshot(),destinationCount:desk.count()};
       fs.writeFileSync(path.join(dir,name+'.html'),render(record),{flag:'wx'});
-      fs.writeFileSync(path.join(dir,name+'.json'),JSON.stringify(record,null,2)+'\n',{flag:'wx'});
+      // Keep the in-memory audit intact. Export only structured event fields.
+      const events=record.events.map(({seq,at,actor,event,key})=>({seq,at,actor,event,key}));
+      fs.writeFileSync(path.join(dir,name+'.json'),JSON.stringify({...record,events},null,2)+'\n',{flag:'wx'});
       return record;
     }
     try {

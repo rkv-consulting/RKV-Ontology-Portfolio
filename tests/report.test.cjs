@@ -74,3 +74,25 @@ test('large reports retain eligible cases and escape worker and outcome fields',
   assert.match(html,/Held-30/);
   assert.doesNotMatch(html,/<script|<img/);
 });
+
+test('static audit export omits free-form event details but preserves escalation guidance',()=>{
+  const record=sample();
+  const kinds=['UNKNOWN','RECEIPT_DISPUTED','DISPATCHING','VERIFIED','OUTCOME','BLOCKED','DEFERRED','ACKNOWLEDGED','PROPOSED','QUEUED','NEW_EVENT'];
+  record.events=kinds.map((event,i)=>({...record.events[0],seq:i+1,event,
+    detail:'INERT-DETAIL-'+i+' https://invalid.example/?cursor=INERT-CURSOR'}));
+  const html=render(record);
+  assert.doesNotMatch(html,/INERT-|invalid\.example/);
+  for(const kind of kinds) assert.ok(html.includes('<b>'+kind+'</b>'));
+  assert.match(html,/<th>Event and guidance<\/th>/);
+  assert.match(html,/Guidance is based on the event type/);
+  const guidance=['Escalate for human review','Suspend outcome credit','Do not resend','Readback verified',
+    'Review the recorded outcome','Review the blocking condition','Recheck the source','Desk returned a response',
+    'Review the proposal','Recheck authorization','Event details withheld'];
+  kinds.forEach((kind,i)=>{
+    const start=html.indexOf('<b>'+kind+'</b><div>');
+    assert.ok(start>=0 && html.slice(start,html.indexOf('</div>',start)).includes(guidance[i]),kind);
+  });
+  assert.match(html,/Escalate for human review/);
+  assert.match(html,/Suspend outcome credit/);
+  assert.match(html,/Event details withheld/);
+});
