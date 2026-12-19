@@ -1,7 +1,7 @@
 'use strict';
 // Read-only restore inventory. Compares a fenced ReviewQueue recovery copy
 // (the ledger) with the surviving ConditionalDesk file (the receiver), both
-// synthetic offline SQLite files for the demo tenant. Takes two file paths and
+// synthetic offline SQLite files for the demo tenant. inventory() takes two file paths and
 // nothing else: no credentials, no environment, no network.
 //
 // It reports aggregate counts and explicit holds only. It never authorizes a
@@ -53,11 +53,11 @@ function validKey(key, code) {
     !key.includes('\0') && key.isWellFormed(), code);
 }
 
-function inputFiles(input) {
+function inputFiles(input, expected = ['ledger', 'receiver']) {
   check(input && typeof input === 'object' && !Array.isArray(input) &&
     Object.getPrototypeOf(input) === Object.prototype, 'INVALID_ARGUMENTS');
   const names = Reflect.ownKeys(input).sort();
-  check(isDeepStrictEqual(names, ['ledger', 'receiver']), 'INVALID_ARGUMENTS');
+  check(isDeepStrictEqual(names, [...expected].sort()), 'INVALID_ARGUMENTS');
   const files = {};
   const ids = [];
   for (const name of names) {
@@ -72,7 +72,8 @@ function inputFiles(input) {
     files[name] = fs.realpathSync(file);
     ids.push([stat.dev, stat.ino]);
   }
-  check(!isDeepStrictEqual(ids[0], ids[1]), 'SAME_FILE');
+  for (let i = 0; i < ids.length; i++)
+    for (let j = i + 1; j < ids.length; j++) check(!isDeepStrictEqual(ids[i], ids[j]), 'SAME_FILE');
   return files;
 }
 
@@ -193,4 +194,125 @@ function inventory(input) {
   }
 }
 
-module.exports = {inventory, HOLDS};
+// Read-only reconstruction check. Extends the restore inventory with a third,
+// independent input: a sealed pre-loss capture of synthetic proposals for the
+// demo tenant. For every receiver ticket missing from the fenced backup it
+// reports whether that capture holds exactly one intact proposal matching the
+// ticket (a reconstruction candidate), or conflicting, duplicate or absent
+// evidence. All three inputs are offline SQLite files opened read-only.
+//
+// A candidate is only a candidate. This never recreates an action, review or
+// permission, never authorizes a release, never sends and never writes. Output
+// is aggregate counts and fixed hold codes; invalid input is refused with a
+// fixed reason code, never a raw error message.
+const RECONSTRUCTION_HOLDS = {
+  exactCandidates: 'HOLD_RECONSTRUCTION_CANDIDATE_REVIEW',
+  conflicting: 'HOLD_EVIDENCE_CONFLICT',
+  duplicate: 'HOLD_EVIDENCE_DUPLICATE',
+  absent: 'HOLD_EVIDENCE_ABSENT',
+  evidenceLedgerConflict: 'HOLD_EVIDENCE_DISAGREES_WITH_BACKUP',
+};
+const OUTPUT = Object.freeze({...FIXED, permissions: 'NOT_RECREATED', actionsCreated: 0});
+
+function utc(value) {
+  const t = typeof value === 'string' ? Date.parse(value) : NaN;
+  return Number.isFinite(t) && new Date(t).toISOString() === value ? t : null;
+}
+
+// The capture must be sealed before the loss and must not itself be a queue or
+// a desk. A copy of either would not be independent evidence.
+function readEvidence(db, cutoff) {
+  const have = tables(db);
+  check(have.has('proposal_evidence'), 'EVIDENCE_SCHEMA');
+  check([...have].every(t => ['proposal_evidence', 'evidence_seal', 'sqlite_sequence'].includes(t)),
+    'EVIDENCE_NOT_INDEPENDENT');
+  check(have.has('evidence_seal'), 'EVIDENCE_UNSEALED');
+  const seals = db.prepare('SELECT id, sealed_at FROM evidence_seal LIMIT 2').all();
+  check(seals.length === 1 && seals[0].id === 1, 'EVIDENCE_UNSEALED');
+  const sealedAt = utc(seals[0].sealed_at);
+  check(sealedAt !== null, 'EVIDENCE_UNSEALED');
+  check(sealedAt < cutoff, 'EVIDENCE_CUTOFF');
+  check(db.prepare('SELECT count(*) AS n FROM proposal_evidence').get().n <= LIMIT, 'TOO_LARGE');
+  const byKey = new Map();
+  const seqs = new Set();
+  let rows = 0;
+  for (const row of db.prepare('SELECT seq, key, proposal, captured_at FROM proposal_evidence').all()) {
+    check(Number.isSafeInteger(row.seq) && row.seq > 0 && !seqs.has(row.seq), 'EVIDENCE_ROW');
+    seqs.add(row.seq);
+    validKey(row.key, 'EVIDENCE_ROW');
+    const at = utc(row.captured_at);
+    // Pre-loss only: a record captured after the seal cannot vouch for anything.
+    check(at !== null && at <= sealedAt, 'EVIDENCE_ROW');
+    const p = plainJson(row.proposal, 'EVIDENCE_ROW');
+    check(p.key === row.key, 'EVIDENCE_ROW');
+    validPayload(row.key, p.payload, 'EVIDENCE_ROW');
+    // A broken token is kept and classified as conflicting, never trusted.
+    const intact = typeof p.token === 'string' &&
+      digest({key: p.key, payload: p.payload, evidence: p.evidence}) === p.token;
+    rows++;
+    if (!byKey.has(row.key)) byKey.set(row.key, []);
+    byKey.get(row.key).push({payload: p.payload, intact});
+  }
+  return {byKey, rows};
+}
+
+function classify(list, payload) {
+  if (!list) return 'absent';
+  if (list.length > 1) return 'duplicate';
+  const [only] = list;
+  return only.intact && isDeepStrictEqual(only.payload, payload) ? 'exactCandidates' : 'conflicting';
+}
+
+function reconstruct({actions, disputed}, tickets, {byKey, rows}) {
+  const r = {evidenceRows: rows, evidenceKeys: byKey.size, missing: 0, exactCandidates: 0,
+    conflicting: 0, duplicate: 0, absent: 0, evidenceLedgerAgree: 0, evidenceLedgerConflict: 0,
+    evidenceOnly: 0};
+  for (const [key, ticket] of tickets) {
+    if (actions.has(key) || disputed.has(key)) continue;
+    r.missing++;
+    r[classify(byKey.get(key), ticket.payload)]++;
+  }
+  // Evidence that disagrees with the surviving backup discredits the capture.
+  for (const [key, list] of byKey) {
+    const a = actions.get(key);
+    if (!a) { if (!tickets.has(key)) r.evidenceOnly++; continue; }
+    if (classify(list, a.payload) === 'exactCandidates') r.evidenceLedgerAgree++;
+    else r.evidenceLedgerConflict++;
+  }
+  return r;
+}
+
+// Caller supplies the incident time independently. File contents alone cannot
+// establish provenance. Even matching candidates remain on hold.
+function reconstructionCheck(input, lossAt) {
+  let ledgerDb, receiverDb, evidenceDb;
+  try {
+    const cutoff = utc(lossAt);
+    check(cutoff !== null, 'EVIDENCE_CUTOFF');
+    const files = inputFiles(input, ['evidence', 'ledger', 'receiver']);
+    ledgerDb = open(files.ledger, 'LEDGER_UNREADABLE');
+    receiverDb = open(files.receiver, 'RECEIVER_UNREADABLE');
+    evidenceDb = open(files.evidence, 'EVIDENCE_UNREADABLE');
+    const read = (fn, db, code) => {
+      try { return fn(db); } catch (e) { throw e instanceof Refusal ? e : new Refusal(code); }
+    };
+    const ledger = read(readLedger, ledgerDb, 'LEDGER_UNREADABLE');
+    const tickets = read(readReceiver, receiverDb, 'RECEIVER_UNREADABLE');
+    const evidence = read(db => readEvidence(db, cutoff), evidenceDb, 'EVIDENCE_UNREADABLE');
+    const counts = compare(ledger, tickets);
+    const reconstruction = reconstruct(ledger, tickets, evidence);
+    const holds = [
+      ...Object.keys(HOLDS).filter(k => counts[k] > 0).map(k => HOLDS[k]),
+      ...Object.keys(RECONSTRUCTION_HOLDS).filter(k => reconstruction[k] > 0)
+        .map(k => RECONSTRUCTION_HOLDS[k]),
+    ].sort();
+    return {status: holds.length ? 'HOLD' : 'NO_DISCREPANCY', counts, reconstruction, holds, ...OUTPUT};
+  } catch (error) {
+    const code = error instanceof Refusal ? error.code : 'INVALID_INPUT';
+    return {status: 'REFUSED', counts: null, reconstruction: null, holds: ['REFUSED_' + code], ...OUTPUT};
+  } finally {
+    for (const db of [ledgerDb, receiverDb, evidenceDb]) { try { db?.close(); } catch {} }
+  }
+}
+
+module.exports = {inventory, HOLDS, reconstructionCheck};
