@@ -66,3 +66,9 @@ delete half.pin.support.captured_at;
 assert.throws(()=>exportPair(half),/Incomplete/);
 assert.equal(sql('SELECT count(*) FROM rkv.snapshot'),'5');
 console.log('Paired capture advances, replay, regression and partial input passed.');
+for(const [fixed,next] of [['orders',skew(3,5)],['support',skew(5,4)]]) {
+  next.pin[fixed].snapshot_id='replacement';
+  sql(exportPair(next),true,/unchanged feed/i);
+  assert.equal(sql(inspect),'C7|t|12011|'+versionFor(skew(3,4)));
+  assert.equal(sql('SELECT count(*) FROM rkv.snapshot'),'5');
+}
