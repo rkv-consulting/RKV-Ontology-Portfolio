@@ -25,6 +25,9 @@ function createFeedServer(options) {
   const feed = createFeed({feed: name, world, scenario, pageSize, failTimes});
 
   const server = http.createServer((req, res) => {
+    // Do not log caller-controlled paths, query strings or stack traces.
+    let route = 'unknown';
+    const method = req.method === 'GET' ? 'GET' : 'other';
     const send = (status, body, headers = {}) => {
       res.writeHead(status, {
         'content-type': 'application/json; charset=utf-8',
@@ -32,13 +35,16 @@ function createFeedServer(options) {
         ...headers
       });
       res.end(JSON.stringify(body, null, 2) + '\n');
-      log(req.method + ' ' + req.url + ' -> ' + status);
+      log(method + ' ' + route + ' -> ' + status);
     };
     const fail = (status, code, message, headers) => send(status, {error: {code, message}}, headers);
 
     try {
       if (req.method !== 'GET') return fail(405, 'method_not_allowed', 'This feed is read-only. Use GET.', {allow: 'GET'});
       const url = new URL(req.url, 'http://localhost');
+
+      if (url.pathname === feed.path) route = 'page';
+      else if (['/health','/manifest','/version'].includes(url.pathname)) route = url.pathname.slice(1);
 
       if (url.pathname === '/health') {
         allowParams(url, []);
@@ -65,7 +71,7 @@ function createFeedServer(options) {
         const result = feed.page({cursor, limit: limitText === undefined ? undefined : Number(limitText)});
         if (result.fault === 'timeout') {
           // Say nothing. The client must give up on its own. Free the socket eventually.
-          log(req.method + ' ' + req.url + ' -> (no response, simulated timeout)');
+          log(method + ' ' + route + ' -> (no response, simulated timeout)');
           const timer = setTimeout(() => req.socket.destroy(), hangMs);
           req.socket.once('close', () => clearTimeout(timer));
           return;
@@ -81,7 +87,6 @@ function createFeedServer(options) {
       return fail(404, 'not_found', 'Try /manifest or ' + feed.path);
     } catch (error) {
       if (error instanceof FeedError) return fail(error.status, error.code, error.message);
-      log('Unexpected error: ' + error.stack);
       return fail(500, 'internal_error', 'Unexpected mock feed error');
     }
   });
