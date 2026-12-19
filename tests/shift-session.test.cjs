@@ -50,8 +50,8 @@ const JSON_FAIL=/^\{"error":"(Not found|Method not allowed|Not available)"\}$/;
 
 // Expected page: the static render() with only the download href changed.
 const DATA_HREF=/href="data:application\/json;charset=utf-8,[^"]*"/;
-function expectedPage(data,p) {
-  const html=render(data,p,INSTANT,ZONE);
+function expectedPage(data,p,at=INSTANT) {
+  const html=render(data,p,at,ZONE);
   assert.equal((html.match(DATA_HREF)||[]).length,1);
   return html.replace(DATA_HREF,'href="/shift.json"');
 }
@@ -65,7 +65,7 @@ function safe(r,type) {
 function pageOk(r,data,p) {
   assert.equal(r.status,200); safe(r,'text/html; charset=utf-8');
   assert.equal(r.headers['content-disposition'],undefined);
-  assert.equal(r.body,expectedPage(data,p),'exact render design with only the href changed');
+  assert.equal(withoutGuard(r.body),expectedPage(data,p),'same layout and scoped link');
   assert.equal(r.body,renderSession(data,p,INSTANT,ZONE));
   assert.doesNotMatch(r.body,/data:|%7B%22|base64|FOREIGN/,'no inline encoded evidence or foreign rows');
   assert.match(r.body,/<a download="shift.json" href="\/shift.json">Download scoped evidence<\/a>/);
@@ -235,11 +235,34 @@ test('the session clock is sampled at each page request',()=>{
   const i=input(0),cur={input:i,principal:{tenant:i.tenant,active:true,role:'supervisor'}};
   let now=INSTANT;
   const handler=createShiftSessionHandler(()=>cur,()=>now,ZONE);
-  assert.equal(call(handler).body,expectedPage(i,cur.principal));
+  assert.equal(withoutGuard(call(handler).body),expectedPage(i,cur.principal));
   now+=3600000;
-  assert.equal(call(handler).body,render(i,cur.principal,now,ZONE).replace(DATA_HREF,'href="/shift.json"'));
+  assert.equal(withoutGuard(call(handler).body),expectedPage(i,cur.principal,now));
 });
 test('invalid download queries retain generic JSON errors',()=>{
   const handler=createShiftSessionHandler(()=>assert.fail('unexpected resolution'),INSTANT);
   jsonFailed(call(handler,{url:'/shift.json?'}),404);
+});
+
+function withoutGuard(html) {
+  return html.replace(/<script>[^<]*<\/script>/,'');
+}
+
+test('discard old shift evidence before history restore and reload only on persisted show',()=>{
+  const i=input(0),p={tenant:i.tenant,active:true,role:'supervisor'};
+  const html=renderSession(i,p,INSTANT,ZONE);
+  const script=html.match(/<script>([^<]*)<\/script>/);
+  assert.ok(script && script.index<html.indexOf('<header>'));
+  const events={},actions=[];
+  require('node:vm').runInNewContext(script[1],{
+    addEventListener:(name,handler)=>{events[name]=handler;},
+    document:{documentElement:{replaceChildren:()=>actions.push('clear')}},
+    location:{reload:()=>actions.push('reload')}
+  });
+  events.pageshow({persisted:false});
+  assert.deepEqual(actions,[]);
+  events.pagehide({persisted:true});
+  assert.deepEqual(actions,['clear']);
+  events.pageshow({persisted:true});
+  assert.deepEqual(actions,['clear','reload']);
 });

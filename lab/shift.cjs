@@ -66,6 +66,14 @@ if(require.main===module) {
   console.log(render(input,{active:true,tenant:input.tenant,role:'supervisor'},Date.parse('2026-12-18T14:00:00Z'),'America/New_York'));
 }
 function renderSession(input,principal,instant,zone='UTC') {
-  return page(evidence(input,principal),instant,zone,'/shift.json');
+  // no-store alone does not prevent browser history restoring a live DOM.
+  // Install before the first record, discard the old DOM on departure and
+  // require a new authorization decision when a frozen page returns.
+  const guard=`<script>
+addEventListener('pagehide', () => document.documentElement.replaceChildren());
+addEventListener('pageshow', event => { if (event.persisted) location.reload(); });
+</script>`;
+  return page(evidence(input,principal),instant,zone,'/shift.json')
+    .replace('</style>', '</style>'+guard);
 }
 module.exports={evidence,render,renderSession,sample};
