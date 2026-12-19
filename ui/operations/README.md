@@ -1,8 +1,14 @@
 # RKV Operations
 
-A standalone, synthetic candidate for the [shift interface](../../team/CYCLE03.md) in phase 4. The four runtime files match the owner-private [RKV Operations](https://rkv-operations-desk-7v2.longazure2048.chatgpt.site) deployment at Site revision `9e36f43f6da33bacdc96af50a10784945a0a56fe`. The copies deploy separately.
+A standalone, synthetic candidate for the [shift interface](../../team/CYCLE03.md) in phase 4. The runtime files match the owner-private [RKV Operations](https://rkv-operations-desk-7v2.longazure2048.chatgpt.site) deployment at Site revision `d930f22065b351e350c3a4336b4084c556580810`. The copies deploy separately.
 
 From the repo root run `python3 -m http.server 4173 --bind 127.0.0.1 --directory ui/operations`, then visit http://127.0.0.1:4173/. There is no build or account setup. Use a fresh browser profile for repeatable results. All names, volumes, trends and records are illustrative. Keep prompts synthetic. Local rules interpret the chat. The browser stores conversation history and work in `rkv-demo-v3` on its own origin where storage is available. No customer system, hosted model, delivery service or shared task store is connected.
+
+## Additional views
+
+Open `brand.html` to compare 15 outlined logos in both colors, inspect the symbols at 16–64 pixels, export individual SVGs or open a temporary preview in the dashboard. The default brand stays unchanged. No trademark clearance is implied.
+
+The company picker offers property, commerce, field service and manufacturing with 1–50 locations. Open `/?business=manufacturing&size=12&page=agents&record=LOT-284`. Run checks, inspect the proposed owner and priority, preview a review and confirm it. Rerun the same case. Verify a single local task under Review tasks and an entry in Activity log. No stock should change. Each simulated business and size has separate local state. This is a visual scenario test, not a throughput benchmark.
 
 ## Demo acceptance checks
 
