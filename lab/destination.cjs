@@ -73,6 +73,28 @@ class SandboxDesk {
 
 module.exports = {SandboxDesk};
 
+class ReceiverRefusal extends Error {}
+
+// Freeze the wire values before any individual operation can commit.
+// Authority is checked separately at the instant each item executes.
+function prepareBatch(items) {
+  if (!Array.isArray(items)) throw new TypeError('Expected receiver batch');
+  const batch = JSON.parse(JSON.stringify(items));
+  if (!isDeepStrictEqual(batch, items)) throw new TypeError('Expected plain JSON batch');
+  const keys = new Set();
+  for (const item of batch) {
+    const {key, payload, version} = item ?? {};
+    validateKey(key);
+    if (keys.has(key) || typeof version !== 'string' || !version.trim() ||
+        payload?.tenant !== 'demo' || payload.kind !== 'internal_review' ||
+        ![payload.incident, payload.customer].every(v =>
+          typeof v === 'string' && v.trim() && !v.includes('/')))
+      throw new TypeError('Invalid or duplicate receiver operation');
+    keys.add(key);
+  }
+  return batch;
+}
+
 // Synthetic receiver. The version check and insert run synchronously in the
 // same JS turn. A lost reply is reconciled by lookup, never a second send.
 class ConditionalDesk extends SandboxDesk {
@@ -84,16 +106,16 @@ class ConditionalDesk extends SandboxDesk {
   }
   create(key,payload,version) {
     if(typeof version!=='string'||!version || this.#current(key)!==version)
-      throw Error('Assignment changed');
+      throw new ReceiverRefusal('Assignment changed');
     if(key!==['demo',payload.incident,'internal_review',payload.customer].join('/'))
-      throw Error('Wrong operation');
+      throw new ReceiverRefusal('Wrong operation');
     return super.create(key,payload);
   }
   submit(items) {
-    return items.map(({key,payload,version})=>{
+    return prepareBatch(items).map(({key,payload,version})=>{
       try {return {key,status:'ACCEPTED',receipt:this.create(key,payload,version).id};}
       catch(error) {
-        return {key,status:['Assignment changed','Wrong operation'].includes(error.message)?'REJECTED':'UNKNOWN'};
+        return {key,status:error instanceof ReceiverRefusal?'REJECTED':'UNKNOWN'};
       }
     });
   }
