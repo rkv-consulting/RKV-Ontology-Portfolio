@@ -1,0 +1,15 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>RKV Operations</title>
+<meta name="theme-color" content="#10141c"><link rel="stylesheet" href="ui.css"><script src="machines.js" defer></script><script src="desk.js" defer></script></head>
+<body>
+<header><div class="logo"><svg width="32" height="32" viewBox="0 0 32 32" fill="none" aria-hidden="true"><path fill="#7da7ff" d="M2 20 12 3h7L9 20l5 9H7z"/><path fill="#d7e5ff" d="M14 20 24 3h6l-9 17 5 9h-7z"/></svg>RKV</div><i></i><button id="company" data-do="scope">Meridian Group <b data-icon="down"></b></button><div class="grow"></div><button class="search" data-do="search"><b data-icon="search"></b><span>Search operations</span><kbd>⌘ K</kbd></button><span class="sim"><em></em> Synthetic data</span><button title="Notifications" aria-label="Notifications" data-do="alerts" class="bell"><b data-icon="bell"></b></button><button class="avatar" data-do="settings" aria-label="Workspace preferences">KR</button></header>
+<div class="shell"><nav id="rail" aria-label="Main navigation"></nav>
+<main id="main"></main>
+<aside id="chat" aria-label="RKV Copilot">
+<div class="chathead"><span class="aistar" data-icon="spark"></span><strong>RKV Copilot</strong><div class="grow"></div><button title="New conversation" aria-label="New conversation" data-do="new" data-icon="plus"></button><button title="Chat history" aria-label="Chat history" data-do="history" data-icon="history"></button><button title="Close copilot" aria-label="Close copilot" data-do="chat" data-icon="close"></button></div>
+<section id="conversation" role="log" aria-live="polite"></section>
+<div class="compose"><div id="suggestions"></div><form id="ask"><textarea id="prompt" placeholder="Ask about your operations…" aria-label="Message Copilot" maxlength="700" rows="2"></textarea><div class="row"><button type="button" data-do="scope" class="ctx" title="Change scope" id="ctx"></button><div class="grow"></div><button type="submit" class="send" aria-label="Send message" data-icon="send"></button></div></form><div class="foot">Local demo · No external actions</div></div>
+</aside></div>
+<button class="floating" data-do="chat" title="Open Copilot" aria-label="Open Copilot" data-icon="spark"></button>
+<dialog id="modal" aria-labelledby="modalTitle"></dialog><div id="toast" role="status"></div>
+</body></html>
