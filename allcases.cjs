@@ -1,0 +1,164 @@
+'use strict';
+globalThis.fetch=()=>{throw Error('offline')};
+const fs=require('node:fs'),path=require('node:path'),assert=require('node:assert/strict'),crypto=require('node:crypto'),{spawnSync}=require('node:child_process');
+const {trials,coverage}=require('./team/trials.cjs'),{buildPagedQueues}=require('./lab/work-queues.cjs'),{ReviewQueue}=require('./lab/queue.cjs'),{ConditionalDesk}=require('./lab/destination.cjs');
+const revision='0f32611f885d8caf70e8b015a00ac4c9aef862a3';
+const hash=x=>crypto.createHash('sha256').update(JSON.stringify(x)).digest('hex');
+const fingerprintFiles=['lab/exception-shift.cjs','expected-shift.cjs','reference.cjs','handoff.cjs','lab/shift-capacity.cjs','lab/order-ownership.cjs','lab/lot-reservations.cjs','lab/urgent-review.cjs','lab/property-handoff.cjs'];
+const generator=hash([fs.readFileSync(__filename,'utf8'),...fingerprintFiles.map(p=>fs.readFileSync(path.join(__dirname,p),'utf8'))]);
+const tenant='demo-rkv', shiftClock=Date.parse('2026-01-05T09:00:00Z');
+const names={'commerce':['commerce','commerce-case-analyst'],'field-service':['fieldService','field-dispatcher'],'property':['property','property-coordinator'],'manufacturing':['manufacturing','quality-planner']};
+const label=['CLEAR','COVERED',0];
+function simulate(t,negative=false,dir){
+ const n=t.records,S=t.sites, seed=t.seed, conflict=t.scenario==='partial-conflict',short=t.scenario==='shortage';
+ const [section,role]=names[t.domain],pages=[],expected=[],load=Array(S).fill(0),first=new Set();
+ const per=n/S,cap=short?Math.floor(per/3):per, slots=[],lots=[],inventory=[];
+ for(let s=0;s<S;s++){const sku='S'+s;slots.push({tenant,id:sku,capacity:cap});lots.push({tenant,id:'L'+s,quality:'pass',sku,onHand:cap});inventory.push({tenant,sku,onHand:cap})}
+ let x=seed;
+ for(let i=0;i<n;i++){
+  x=(Math.imul(x,1664525)+1013904223)>>>0;
+  const s=(i+seed)%S,sku='S'+s,id=sku+'R'+i,ambiguous=conflict&&(i===n-1||i%127===seed%127),k=i%500;
+  if(!k){const page={scope:'demo',tenant};page[section]=section==='commerce'?{orders:[]}:section==='manufacturing'?{reservations:[],lots:i?[]:lots,inventory:i?[]:inventory}:section==='fieldService'?{slots:i?[]:slots,requests:[]}:{requests:[]};pages.push(page)}
+  const q=pages.at(-1)[section];
+  let e;
+  if(section==='commerce'){
+   const qty=3+(x%12),gap=short?(1+(x%3)):0,rev=ambiguous?qty+1:x%5===0?1:0;
+   q.orders.push({tenant,id,lines:[{lineId:'A',qty,coveredQty:qty-gap,reversedQty:rev}]});
+   e=ambiguous?['REVIEW','REVERSAL_EXCEEDS_COVERAGE',0]:rev?['ACTION','REVERSED_UNCOVERED',gap+1]:gap?['ACTION','UNCOVERED',gap]:label;
+  }else if(section==='fieldService'){
+   const declined=x%19===0,eligible=x%11!==0;
+   q.requests.push({tenant,id,slotId:ambiguous?'Z':sku,eligible,declined});
+   e=declined?['CLOSED','DECLINED',0]:!eligible?['CLOSED','INELIGIBLE',0]:ambiguous?['REVIEW','UNKNOWN_SLOT',0]:load[s]>=cap?['WAITLIST','SLOT_FULL',0]:['BOOKED','CAPACITY_AVAILABLE',0];
+   if(e[0]==='BOOKED')load[s]++;
+  }else if(section==='property'){
+   const urgent=x%(short?4:43)===0;
+   q.requests.push({tenant,id,unit:sku+'U'+i,category:'heating',urgent,observedAt:shiftClock,dueAt:shiftClock+(ambiguous?-1:60000)});
+   e=ambiguous?['URGENT','CHECK_DEADLINE',0]:urgent?['URGENT','REPORTED_URGENT',0]:['ROUTINE','REPORTED_ROUTINE',0];
+  }else{
+   q.reservations.push({tenant,id,sku,lotId:ambiguous?'Z':'L'+s,qty:1});
+   if(ambiguous)e=['REVIEW','UNKNOWN_LOT',0];
+   else if(load[s]<cap){e=['RESERVED','ALLOCATED',0];load[s]++}
+   else if(!first.has(s)){first.add(s);e=['SHORT','INSUFFICIENT_INVENTORY',1]}
+   else e=['HOLD','EARLIER_SHORTAGE',0];
+  }
+  expected.push([id,...e,section==='property'?'NOT_INFERRED':null])
+ }
+ const input=hash([t,pages]),independent=require('./reference.cjs')(t,pages),digest=hash(independent);
+ assert.equal(hash(expected),digest,'generator vs blind ledger');
+ const result=buildPagedQueues(pages).queues[section];
+ assert.equal(result.role,role);assert.equal(result.items.length,n);
+ const actual=result.items.map(r=>[r.id??r.orderId,r.decision,r.reason,r.shortQty??r.uncoveredQty??0,r.access??null]);
+ if(negative)actual[0][1]='WRONG';
+ const observed=hash(actual);
+ if(digest!==observed){let i=actual.findIndex((v,i)=>JSON.stringify(v)!==JSON.stringify(expected[i]));throw Error('Mismatch '+JSON.stringify([i,expected[i],actual[i]]))}
+ if(section==='fieldService'||section==='manufacturing'){
+  const totals=result.slots||result.inventory;assert.equal(totals.length,S);
+  totals.forEach((r,s)=>{assert.equal(r.booked??r.reserved,load[s]);assert.equal(r.remaining,cap-load[s])})
+ }
+ const focus=actual.findIndex(r=>['URGENT','ACTION','SHORT','REVIEW','WAITLIST'].includes(r[1]));
+ const ledger=require('./lab/exception-shift.cjs'); const expectedExceptions=require('./expected-shift.cjs')(t,independent);const shiftExpected=hash(expectedExceptions);assert.equal(ledger.prepare(dir,t,actual),expectedExceptions.length);return {shiftExpected,input,expected:digest,observed,role,counts:result.counts,focus:actual[focus<0?0:focus][0],pages:pages.length};
+}
+function open(dir,meta,mode){
+ const {t,focus,role,observed}=meta;
+ const incident='Sim'+trials.findIndex(a=>a.id===t.id),customer='C'+t.seed;
+ const key='demo/'+incident+'/internal_review/'+customer;
+ let owner=role,version='V1',now=shiftClock;
+ const desk=new ConditionalDesk(path.join(dir,'desk.sqlite'),()=>version);
+ const view=()=>({context:{tenant:'demo',incident,owner,version:'review-v2',pin:{captured_at:new Date(shiftClock).toISOString()}},
+   version,fingerprint:observed,forecast:{cases:[{eligible:true,customer,orderIds:[focus],exposureCents:0,cutoff:shiftClock+600000}]}});
+ const roles={planner:'propose',supervisor:'approve',dispatcher:'dispatch',checker:'verify',closer:'outcome'};
+ const options={read:view,clock:()=>now,allow:(a,r,ten)=>ten==='demo'&&roles[a]===r,isCurrent:v=>version===v,
+ desk:{lookup:k=>desk.lookup(k),create:(k,p,v)=>{
+  fs.appendFileSync(path.join(dir,'attempts'),k+'\n');
+  const ack=desk.create(k,p,v);if(mode==='interrupt')process.exit(73);return ack
+ }}};
+ const db=path.join(dir,'source.sqlite'),copy=path.join(dir,'preclaim.sqlite');
+ let queue=new ReviewQueue(db,options);
+ async function stage(){
+  const p=await queue.propose('planner',customer);assert.equal(p.key,key);
+  assert.equal(queue.review('supervisor',key,p.proposal.token,true),'QUEUED');
+  queue.close();fs.copyFileSync(db,copy,fs.constants.COPYFILE_EXCL);queue=new ReviewQueue(db,options);
+  if(t.scenario==='owner-change'){owner='successor';now+=1000}
+  return queue.dispatch('dispatcher',key);
+ }
+ function close(){queue.close();desk.close()}
+ async function check(){
+  const changed=t.scenario==='owner-change',crash=t.scenario==='crash-after-send';
+  if(!crash)assert.equal(await stage(),changed?'BLOCKED':'DISPATCHING');
+  const keyFile=path.join(dir,'attempts');
+  if(changed){assert.equal(desk.count(),0);assert.equal(fs.existsSync(keyFile),false);assert.equal(queue.snapshot().actions[0].state,'BLOCKED');return {state:'BLOCKED_STALE',attempts:0}}
+  assert.equal(queue.snapshot().actions[0].state,'DISPATCHING');
+  assert.equal(queue.handoff('checker')[0].resend,false);
+  assert.equal(await queue.dispatch('dispatcher',key),'DISPATCHING');
+  assert.equal(queue.reconcile('checker',key),'VERIFIED');
+  const ticket=desk.lookup(key);assert.equal(ticket.id,'SD-1');
+  assert.deepEqual(ticket.payload,{tenant:'demo',incident,kind:'internal_review',owner:role,customer,orderIds:[focus],exposureCents:0});
+  now+=2000;
+  queue.recordOutcome('closer',key,{tenant:'demo',customer,receipt:ticket.id,orderIds:[focus],result:'completed',reference:incident+'Final',occurredAt:new Date(now).toISOString()});
+  assert.equal(queue.snapshot().outcomes.length,1);
+  const recovered=new ReviewQueue(copy,{...options,restoreActor:'checker'});
+  try{
+   assert.equal(recovered.handoff('checker')[0].state,'UNKNOWN');
+   assert.equal(recovered.reconcile('checker',key),'VERIFIED');
+   assert.equal(recovered.snapshot().actions[0].receipt,ticket.id);
+   assert.equal(recovered.snapshot().outcomes.length,0);
+  }finally{recovered.close()}
+  assert.equal(fs.readFileSync(keyFile,'utf8'),key+'\n');assert.equal(desk.count(),1);
+  return {state:'VERIFIED',attempts:1,interrupted:crash,restored:true,receipt:ticket.id}
+ }
+ return {stage,close,check}
+}
+async function runCase(dir,meta){
+ if(meta.t.scenario==='crash-after-send'){
+  fs.writeFileSync(path.join(dir,'case.json'),JSON.stringify(meta),{flag:'wx'});
+  const child=spawnSync(process.execPath,[__filename,'interrupt',dir],{env:{},encoding:'utf8',timeout:15000});
+  if(child.status!==73)throw Error('Expected controlled exit. '+child.status+' '+child.stderr?.slice(0,240));
+ }
+ const job=open(dir,meta,'readback');
+ try{return await job.check()}finally{job.close()}
+}
+async function main(){
+ const [mode,part]=process.argv.slice(2);
+ if(mode==='interrupt'){
+  const meta=JSON.parse(fs.readFileSync(path.join(part,'case.json'),'utf8'));
+  assert.equal(meta.t.scenario,'crash-after-send');
+  require('./lab/exception-shift.cjs').processShift(part,meta.t,true);
+  const job=open(part,meta,'interrupt');await job.stage();throw Error('No interruption')
+ }
+ assert.equal(new Set(trials.map(t=>t.id)).size,240);
+ if(mode==='compare'){
+  const collect=run=>[0,1].flatMap(p=>fs.readFileSync(path.join(__dirname,'allcases-'+run+p+'.jsonl'),'utf8').trim().split('\n').map(line=>JSON.parse(line)));
+  const a=collect('one'),b=collect('two');
+  for(const rows of [a,b]){assert.equal(rows.length,240);assert.deepEqual(new Set(rows.map(t=>t.id)),new Set(trials.map(t=>t.id)))}
+  const results=a.filter((r,i)=>r.diagnostic==='PASS'&&b[i].diagnostic==='PASS'&&r.id===b[i].id&&r.generator===generator&&b[i].generator===generator&&JSON.stringify(r.shift)===JSON.stringify(b[i].shift)&&r.handoff===b[i].handoff&&r.input===b[i].input&&r.observed===b[i].observed&&JSON.stringify(r.review)===JSON.stringify(b[i].review));
+  const summary={revision,generator,totals:Object.fromEntries(['exceptions','receipts','holds','stale'].map(k=>[k,results.reduce((s,r)=>s+r.shift[k],0)])),registered:a.length,repeatMatched:results.length,recordsPerRun:results.reduce((n,r)=>n+r.records,0),crashReadbacks:results.filter(r=>r.review.interrupted).length,staleHeld:results.filter(r=>r.review.state==='BLOCKED_STALE').length,recoveredBackups:results.filter(r=>r.review.restored).length,formalCoverage:coverage(a,revision).completed,formalBlock:'all queue exceptions checked; domain-specific fixture sampled; human sign-off and full acceptance pending'};
+  console.log(JSON.stringify(summary));fs.writeFileSync(path.join(__dirname,'allcases-summary.json'),JSON.stringify(summary,null,2));assert.equal(results.length,240);return;
+ }
+ assert(['one','two','smoke'].includes(mode));assert(['0','1'].includes(part));
+ const out=path.join(__dirname,'allcases-'+mode+part+'.jsonl');
+ fs.writeFileSync(out,'',{flag:'wx'});
+ for(const domain of Object.keys(names))assert.throws(()=>simulate(trials.find(t=>t.domain===domain),true),/Mismatch/);
+ let done=0,fail=0;
+ for(const [index,t] of trials.entries()){
+  if(mode==='smoke'?t.records!==250||t.seed!==17:Math.floor(index/20)%2!==Number(part))continue;
+  const start=performance.now(),dir=fs.mkdtempSync(path.join(__dirname,'disposable-'));
+  const row={...t,revision,generator,status:'BLOCKED',diagnostic:'FAIL',type:'independent-development-rehearsal'};
+  try{
+   const check=simulate(t,false,dir);Object.assign(row,check);
+   row.handoff=require('./handoff.cjs')(dir,{t,focus:check.focus});
+   const {processShift}=require('./lab/exception-shift.cjs');
+   if(t.scenario!=='crash-after-send')processShift(dir,t,true);
+   row.review=await runCase(dir,{t,focus:check.focus,role:check.role,observed:hash([check.observed,check.focus,row.handoff])});
+   row.shift=processShift(dir,t,false);
+   assert.equal(row.shift.observed,row.shiftExpected);
+   assert.equal(row.shift.receipts+row.shift.holds+row.shift.stale,row.shift.exceptions);
+   row.diagnostic='PASS';
+  }catch(e){row.error=String(e).slice(0,500);console.log('Failed',t.id,row.error);fail++}
+  finally{fs.rmSync(dir,{force:true,recursive:true})}
+  row.elapsedMs=Math.round(performance.now()-start);row.peakRssKiB=process.resourceUsage().maxRSS;
+  fs.appendFileSync(out,JSON.stringify(row)+'\n');done++;
+  if(done%20===0)console.log(mode,part,t.domain,t.records,done,'processed',fail,'failed');
+ }
+ if(fail)process.exitCode=1
+}
+if(require.main===module)main().catch(e=>{console.error(e);process.exitCode=1});
