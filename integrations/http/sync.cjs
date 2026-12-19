@@ -51,8 +51,9 @@ function createSync({orders,support,store,ownership,clock=Date.now,scenario={},t
   }
   function validIdDigest(value) { return typeof value==='string' && /^[a-f0-9]{64}$/.test(value); }
   function identity({links,revision}) {
-    if(revision) return revision;
-    return digest([...links].sort(([a],[b])=>a.localeCompare(b,'en')));
+    // A resolver may reuse a revision even when the effective assignments change.
+    const assignments=[...links].sort(([a],[b])=>a.localeCompare(b,'en'));
+    return digest(revision ? {revision,assignments} : assignments);
   }
   const config=structuredClone(scenario);
   let memory=null;

@@ -156,3 +156,37 @@ test('independent binding changes invalidate a warm decision at the exact effect
   env.offset(120000);
   await assert.rejects(sync.read(),/Missing effective/);
 });
+
+test('a reused registry revision cannot hide changed K3 ownership in memory or after restart',async t=>{
+  const env=await sources(t), links=bindings(9);
+  const ownership=()=>({links,revision:'a'.repeat(64),expires:Date.parse(EARLY)+60000});
+  const sync=env.connect({ownership}), first=await sync.read();
+  assert.equal(links.get('K3'),'C9');
+  links.set('K3','C7');
+  await assert.rejects(sync.read(),/Ownership mismatch/);
+  env.restart();
+  await assert.rejects(env.connect({ownership}).read(),/Ownership mismatch/);
+  assert.equal(env.head(),first.version);
+  links.set('K3','C9');
+  assert.equal((await env.connect({ownership}).read()).version,first.version);
+});
+
+test('a revision-only change needs a new source capture',async t=>{
+  const env=await sources(t);
+  let revision='a'.repeat(64);
+  const ownership=()=>({links:bindings(9),revision,expires:Date.parse(EARLY)+60000});
+  const sync=env.connect({ownership}), first=await sync.read();
+  revision='b'.repeat(64);
+  await assert.rejects(sync.read(),/conflict/i);
+  assert.equal(env.head(),first.version);
+});
+
+test('an ownership change during refresh blocks publication even with the same revision',async t=>{
+  const env=await sources(t), links=bindings(9);
+  const ownership=()=>({links,revision:'a'.repeat(64),expires:Date.parse(EARLY)+60000});
+  const sync=env.connect({ownership});
+  const pending=sync.read();
+  links.set('K3','C7');
+  await assert.rejects(pending,/Ownership changed during read/);
+  assert.ok(!env.head());
+});
