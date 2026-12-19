@@ -20,7 +20,7 @@ test('two feeds run independently on different ports and publish their manifests
     feed: 'orders', tenant: 'demo',
     snapshot_id: 'orders-incident-snap-0001', batch_id: 'orders-incident-batch-0001',
     captured_at: '2026-12-18T12:00:00.000Z', time_origin: '2026-12-17T00:00:00.000Z',
-    expected_count: 9, expected_ids: ORDER_IDS,
+    expected_count: 9, expected_ids: ORDER_IDS, expected_total_cents: 605335,
     content_sha256: '2873a41c0940b058ea854e2cf6b781c47b50f727e12821f71927f2174695c7af'
   });
   assert.deepEqual(await manifest(support), {

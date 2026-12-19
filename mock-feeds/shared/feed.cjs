@@ -89,6 +89,8 @@ function createFeed({feed, world, scenario = 'none', pageSize = 2, failTimes}) {
     time_origin: world.time_origin,
     expected_count: original.length,
     expected_ids: Object.freeze(original.map(record => record[idKey])),
+    // Control total: the sum of every order amount. Orders only.
+    ...(feed === 'orders' && {expected_total_cents: original.reduce((sum, record) => sum + record.amount_cents, 0)}),
     content_sha256: contentDigest(original, idKey),
     expected_checksums: Object.freeze(Object.fromEntries(original.map(record => [record[idKey], recordDigest(record)])))
   });

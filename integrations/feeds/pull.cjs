@@ -18,29 +18,38 @@ async function pull({ordersUrl, supportUrl, outDir, tenant = 'demo', asOf = new 
     readFeed('orders', ordersUrl, readOptions),
     readFeed('support', supportUrl, readOptions)
   ]);
-  const {rows, accounts} = verifyPair(orders, support, {tenant, asOf, maxAgeHours, maxSkewMinutes});
+  const {rows, accounts, total} = verifyPair(orders, support, {tenant, asOf, maxAgeHours, maxSkewMinutes});
 
+  // source.json comes first and manifest.json repeats the marker, so a folder
+  // can never pass for plain CSV input that skips the live re-check.
   const files = {
-    'commitments.csv': ['tenant,id,customer,resource,planned,due,amount,state',
-      ...rows.map(r => [r.tenant, r.id, r.customer, r.resource, r.planned, r.due, r.amount, r.state].join(','))].join('\n') + '\n',
-    'accounts.csv': ['tenant,customer,ticket', ...accounts.map(a => [tenant, a.customer, a.ticket].join(','))].join('\n') + '\n',
-    // Expected IDs come from the SOURCE manifests, never from what was received.
-    'manifest.json': JSON.stringify({tenant, commitments: orders.manifest.expected_ids,
-      accounts: [...support.manifest.expected_ids].sort()}, null, 2) + '\n',
     'source.json': JSON.stringify({
       verified_as_of: asOf.toISOString(),
       feeds: Object.fromEntries([orders, support].map(({feed, manifest, items}) => [feed, {
         url: new URL(feed === 'orders' ? ordersUrl : supportUrl).origin, // where to look again before approval
         snapshot_id: manifest.snapshot_id, batch_id: manifest.batch_id, captured_at: manifest.captured_at,
-        content_sha256: manifest.content_sha256, records: items.length
+        content_sha256: manifest.content_sha256, records: items.length,
+        ...(feed === 'orders' && {total_cents: total})
       }]))
-    }, null, 2) + '\n'
+    }, null, 2) + '\n',
+    'commitments.csv': ['tenant,id,customer,resource,planned,due,amount,state',
+      ...rows.map(r => [r.tenant, r.id, r.customer, r.resource, r.planned, r.due, r.amount, r.state].join(','))].join('\n') + '\n',
+    'accounts.csv': ['tenant,customer,ticket', ...accounts.map(a => [tenant, a.customer, a.ticket].join(','))].join('\n') + '\n',
+    // Expected IDs come from the SOURCE manifests, never from what was received.
+    'manifest.json': JSON.stringify({tenant, pulled_from_feeds: true, commitments: orders.manifest.expected_ids,
+      accounts: [...support.manifest.expected_ids].sort()}, null, 2) + '\n'
   };
-  fs.mkdirSync(outDir, {recursive: false, mode: 0o700});
+  // Write everything into a hidden sibling folder, then rename it into place.
+  // A rename happens all at once, so a crash can never leave half a snapshot
+  // under the final name.
+  const partial = path.join(path.dirname(path.resolve(outDir)), '.' + path.basename(path.resolve(outDir)) + '.partial-' + process.pid);
+  fs.mkdirSync(partial, {recursive: false, mode: 0o700});
   try {
-    for (const [name, text] of Object.entries(files)) fs.writeFileSync(path.join(outDir, name), text, {flag: 'wx', mode: 0o600});
+    for (const [name, text] of Object.entries(files)) fs.writeFileSync(path.join(partial, name), text, {flag: 'wx', mode: 0o600});
+    if (fs.existsSync(outDir)) throw Error('Choose a new output folder. ' + outDir + ' already exists.');
+    fs.renameSync(partial, outDir);
   } catch (error) {
-    fs.rmSync(outDir, {recursive: true, force: true});
+    fs.rmSync(partial, {recursive: true, force: true});
     throw error;
   }
   return {outDir, orders: orders.items.length, accounts: support.items.length,

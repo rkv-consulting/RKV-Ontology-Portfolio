@@ -37,11 +37,14 @@ Every server answers three paths. Anything else is 404. Any method other than GE
   "expected_count": 9,
   "expected_ids": ["K1", "K2", "K3", "K4", "K5", "K6", "K7", "K8", "K9"],
   "content_sha256": "2873a41c0940b058ea854e2cf6b781c47b50f727e12821f71927f2174695c7af",
+  "expected_total_cents": 605335,
   "expected_checksums": {"K1": "…64 hex characters…", "K2": "…", "…": "…"}
 }
 ```
 
 `content_sha256` is a fingerprint of every record's values. To recompute it: sort the received records by ID, sort each record's fields by name, write the list as compact JSON (`JSON.stringify`), and take the SHA-256 in hex. It does not depend on page size or arrival order. If one value differs, the fingerprint differs.
+
+`expected_total_cents` is a control total: the sum of every order amount in the snapshot. Only the order system publishes it.
 
 `expected_checksums` holds one fingerprint per record, keyed by ID, so a consumer can name the record that differs. Recipe for one record: sort its fields by name, write it as compact JSON, take the SHA-256 in hex.
 

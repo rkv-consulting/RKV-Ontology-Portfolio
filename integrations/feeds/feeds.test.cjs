@@ -41,25 +41,28 @@ async function setup(t, {orders = {}, support = {}} = {}) {
 }
 
 test('healthy feeds save the same files as the CSV example and drive the existing approval flow', async t => {
-  const {dir, outDir, go} = await setup(t);
+  const {dir, outDir, go, urls} = await setup(t);
   assert.deepEqual(await go(), {outDir, orders: 9, accounts: 4,
     snapshots: {orders: 'orders-incident-snap-0001', support: 'support-incident-snap-0001'}});
   for (const file of ['commitments.csv', 'accounts.csv']) {
     assert.equal(fs.readFileSync(path.join(outDir, file), 'utf8'),
       fs.readFileSync(path.join(root, 'examples/incident', file), 'utf8'), file);
   }
+  // Same promised IDs as the CSV example, plus the mark that this folder came from live feeds.
   assert.deepEqual(JSON.parse(fs.readFileSync(path.join(outDir, 'manifest.json'), 'utf8')),
-    JSON.parse(fs.readFileSync(path.join(root, 'examples/incident/manifest.json'), 'utf8')));
+    {...JSON.parse(fs.readFileSync(path.join(root, 'examples/incident/manifest.json'), 'utf8')), pulled_from_feeds: true});
+  assert.deepEqual(fs.readdirSync(dir), ['input']); // no leftover working folder
   const source = JSON.parse(fs.readFileSync(path.join(outDir, 'source.json'), 'utf8'));
   assert.equal(source.verified_as_of, AS_OF.toISOString());
   assert.equal(source.feeds.orders.records, 9);
+  assert.equal(source.feeds.orders.total_cents, 605335);
   assert.match(source.feeds.support.content_sha256, /^[0-9a-f]{64}$/);
 
   const proposal = path.join(dir, 'proposal'), db = path.join(dir, 'demo.sqlite');
   const summary = run(outDir, proposal);
   // The proposal's evidence names the exact snapshot of each system it used.
   const evidence = JSON.parse(fs.readFileSync(path.join(proposal, 'evidence.json'), 'utf8'));
-  assert.deepEqual(evidence.source.orders, {snapshot_id: 'orders-incident-snap-0001', batch_id: 'orders-incident-batch-0001',
+  assert.deepEqual(evidence.source.orders, {url: urls.orders, snapshot_id: 'orders-incident-snap-0001', batch_id: 'orders-incident-batch-0001',
     captured_at: '2026-12-18T12:00:00.000Z', content_sha256: source.feeds.orders.content_sha256});
   assert.equal(evidence.source.support.snapshot_id, 'support-incident-snap-0001');
   assert.deepEqual([summary.hit_rows, summary.customers, summary.selected, summary.exposed_cents], [5, 4, 2, 209325]);
@@ -126,7 +129,12 @@ test('a required access token is enforced and a wrong one is not retried', async
   const token = 'local-test-token'; // fictional value for the mock only
   const {go, outDir} = await setup(t, {orders: {token}, support: {token}});
   await assert.rejects(go(), {code: 'unauthorized'});
+  let requests = 0;
+  const real = globalThis.fetch;
+  t.mock.method(globalThis, 'fetch', (...args) => { requests++; return real(...args); });
   await assert.rejects(go({token: 'something-else'}), {code: 'unauthorized'});
+  assert.equal(requests, 2); // one manifest request per feed, no retries
+  t.mock.restoreAll();
   assert.equal(fs.existsSync(outDir), false);
   assert.equal((await go({token})).accounts, 4);
 });
@@ -163,7 +171,7 @@ async function fake(t, respond) {
 }
 const manifest = (extra = {}) => ({feed: 'orders', tenant: 'demo', snapshot_id: 's1', batch_id: 'b1',
   captured_at: '2026-12-18T12:00:00.000Z', time_origin: '2026-12-17T00:00:00.000Z',
-  expected_count: 1, expected_ids: ['A'], content_sha256: 'a'.repeat(64), expected_checksums: {A: 'b'.repeat(64)}, ...extra});
+  expected_count: 1, expected_ids: ['A'], content_sha256: 'a'.repeat(64), expected_checksums: {A: 'b'.repeat(64)}, expected_total_cents: 0, ...extra});
 const page = (extra = {}) => ({feed: 'orders', snapshot_id: 's1', batch_id: 'b1', items: [{order_id: 'A'}], next_cursor: null, ...extra});
 
 test('malformed answers from a source are refused', async t => {
@@ -173,6 +181,12 @@ test('malformed answers from a source are refused', async t => {
     ['count contradicts ID list', manifest({expected_count: 2}), page(), 'invalid_manifest'],
     ['repeated manifest ID', manifest({expected_count: 2, expected_ids: ['A', 'A']}), page(), 'invalid_manifest'],
     ['no fingerprint', manifest({content_sha256: undefined}), page(), 'invalid_manifest'],
+    ['no control total', manifest({expected_total_cents: undefined}), page(), 'invalid_manifest'],
+    ['fingerprint that is not text', manifest({expected_checksums: {A: {toString: 1}}}), page(), 'invalid_manifest'],
+    ['inherited name used as an ID', manifest({expected_ids: ['constructor'], expected_checksums: {}}), page(), 'invalid_manifest'],
+    ['snapshot ID that is not text', manifest(), page({snapshot_id: {toString: 1}}), 'invalid_page'],
+    ['error code that is not text', manifest(), {status: 400, body: {error: {code: {toString: 1}}}}, 'http_error'],
+    ['null page', manifest(), {body: null}, 'invalid_page'],
     ['no per-record fingerprints', manifest({expected_checksums: undefined}), page(), 'invalid_manifest'],
     ['fingerprint for the wrong record', manifest({expected_checksums: {B: 'b'.repeat(64)}}), page(), 'invalid_manifest'],
     ['bad capture time', manifest({captured_at: 'today'}), page(), 'invalid_manifest'],
@@ -198,6 +212,16 @@ test('record-level checks catch values the manifest IDs cannot', async t => {
     [([o]) => { o.items[0].extra_field = 'added'; }, 'content_mismatch'],
     [([o]) => { o.items[3].updated_at = '2026-12-18T12:30:00.000Z'; }, 'content_mismatch'],
     [([o]) => { o.items[0].amount_cents = 120.5; }, 'invalid_record'],
+    [([o]) => { o.items[0].amount_cents = 1e10 + 1; }, 'invalid_record'],
+    [([o]) => { o.items[0].customer_id = 'C8,C1'; }, 'invalid_record'], // a comma would corrupt the saved CSV
+    [([o]) => { o.items[0].resource_id = 'R1\nR2'; }, 'invalid_record'],
+    [([o]) => { o.items[0].promised_deadline_at = '+275000-01-01T00:00:00.000Z'; }, 'invalid_record'],
+    [([, s]) => { s.items[0].organization_id = {toString: 1}; }, 'invalid_record'], // must block, not crash
+    [([o]) => { o.items[0] = null; }, 'invalid_record'],
+    [([o]) => { o.items.push({...o.items[0], order_id: 'K77'}); }, 'unexpected_record'],
+    [([o]) => { o.manifest.expected_total_cents += 1; }, 'total_mismatch'],
+    [([o]) => { o.manifest.content_sha256 = 'a'.repeat(64); }, 'content_mismatch'], // manifest contradicts itself
+    [([o]) => { o.items[0].__proto__ = {hidden: 1}; Object.defineProperty(o.items[0], '__proto__', {value: 'x', enumerable: true}); }, 'content_mismatch'],
     [([o]) => { o.items[0].currency = 'EUR'; }, 'invalid_record'],
     [([o]) => { o.items[0].status = 'shipped'; }, 'invalid_record'],
     [([o]) => { o.items[0].promised_deadline_at = '2026-12-17T10:30:00.000Z'; }, 'invalid_record'],
@@ -375,4 +399,135 @@ test('gateway errors are retried, other server errors are final', async t => {
     : {body: page()});
   assert.equal((await readFeed('orders', flaky, FAST)).items.length, 1);
   assert.equal(calls, 3);
+});
+
+// ---- Defects found by an independent adversarial review ----
+
+test('a pull that fails while saving leaves nothing behind, under any name', async t => {
+  const {dir, outDir, go} = await setup(t);
+  const real = fs.writeFileSync;
+  let writes = 0;
+  t.mock.method(fs, 'writeFileSync', (...args) => { if (++writes === 3) throw Error('disk full'); return real(...args); });
+  await assert.rejects(go(), /disk full/);
+  t.mock.restoreAll();
+  assert.deepEqual(fs.readdirSync(dir), []); // no input folder and no hidden partial folder
+  assert.equal((await go()).orders, 9);       // and the same name can be used again
+});
+
+test('pulled input can never pass as plain CSV input, even with source.json removed', async t => {
+  const {dir, outDir, go, swap} = await setup(t);
+  await go();
+  // What a crash between writes used to leave: the CSV files and manifest, no source.json.
+  fs.rmSync(path.join(outDir, 'source.json'));
+  const proposal = path.join(dir, 'proposal'), db = path.join(dir, 'demo.sqlite');
+  run(outDir, proposal);
+  await swap('orders', null);
+  await swap('support', null);
+  await assert.rejects(executeLive(outDir, proposal, db, '--approve', FAST), {code: 'invalid_source'});
+  assert.throws(() => execute(outDir, proposal, db, '--approve'), /Use executeLive/);
+  assert.equal(fs.existsSync(db), false);
+});
+
+test('approval refuses a folder whose recorded source address was changed', async t => {
+  const original = await setup(t), replica = await setup(t); // identical data at different addresses
+  await original.go();
+  const proposal = path.join(original.dir, 'proposal'), db = path.join(original.dir, 'demo.sqlite');
+  run(original.outDir, proposal);
+  const file = path.join(original.outDir, 'source.json');
+  const source = JSON.parse(fs.readFileSync(file, 'utf8'));
+  source.feeds.orders.url = replica.urls.orders;
+  source.feeds.support.url = replica.urls.support;
+  fs.writeFileSync(file, JSON.stringify(source, null, 2) + '\n');
+  await assert.rejects(executeLive(original.outDir, proposal, db, '--approve', {...FAST, asOf: AS_OF}), /evidence changed/);
+  assert.equal(fs.existsSync(db), false);
+  fs.writeFileSync(file, '{}\n');
+  assert.throws(() => run(original.outDir, path.join(original.dir, 'second')), /Invalid source.json/);
+});
+
+// A server whose every answer is scripted, including headers and delays.
+async function scripted(t, handler) {
+  const server = http.createServer(handler);
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise(resolve => { server.close(resolve); server.closeAllConnections(); }));
+  return 'http://127.0.0.1:' + server.address().port;
+}
+const json = (res, body, status = 200, headers = {}) => { res.writeHead(status, {'content-type': 'application/json', ...headers}); res.end(JSON.stringify(body)); };
+
+test('a feed cannot redirect the reader to another address', async t => {
+  const {urls, outDir} = await setup(t);
+  const redirecting = await scripted(t, (req, res) => { res.writeHead(302, {location: urls.orders + req.url}); res.end(); });
+  await assert.rejects(pull({ordersUrl: redirecting, supportUrl: urls.support, outDir, asOf: AS_OF, ...FAST}), {code: 'redirect_refused'});
+  assert.equal(fs.existsSync(outDir), false);
+});
+
+test('a slow feed is cut off by the overall deadline, an oversized answer by the size limit', async t => {
+  const slow = await scripted(t, (req, res) => setTimeout(() => {
+    const u = new URL(req.url, 'http://x');
+    if (u.pathname === '/manifest') return json(res, manifest({expected_count: 3, expected_ids: ['A', 'B', 'C'], expected_checksums: {A: 'b'.repeat(64), B: 'b'.repeat(64), C: 'b'.repeat(64)}}));
+    const n = Number(u.searchParams.get('cursor') ?? 0);
+    json(res, page({items: [{order_id: 'ABC'[n]}], next_cursor: n < 2 ? String(n + 1) : null}));
+  }, 60));
+  // Every request is inside its own timeout, yet together they take too long.
+  const started = Date.now();
+  await assert.rejects(readFeed('orders', slow, {...FAST, deadlineMs: 150}), {code: 'deadline_exceeded'});
+  assert.ok(Date.now() - started < 1000);
+  assert.equal((await readFeed('orders', slow, FAST)).items.length, 3); // fine without the tight deadline
+
+  const huge = await scripted(t, (req, res) => json(res, {...manifest(), padding: 'x'.repeat(5000)}));
+  await assert.rejects(readFeed('orders', huge, {...FAST, maxBytes: 1000}), {code: 'response_too_large'});
+  const endless = await scripted(t, (req, res) => { res.writeHead(200, {'content-type': 'application/json'}); const drip = setInterval(() => res.write('x'.repeat(4096)), 1); res.on('close', () => clearInterval(drip)); });
+  await assert.rejects(readFeed('orders', endless, {...FAST, maxBytes: 20000}), {code: 'response_too_large'});
+  await assert.rejects(readFeed('orders', slow, {maxBytes: 0}), /maxBytes/);
+});
+
+test('a cursor reused later in the read is caught, and one page cannot carry unlimited records', async t => {
+  const ids = ['A', 'B', 'C', 'D', 'E'], sums = Object.fromEntries(ids.map(id => [id, 'b'.repeat(64)]));
+  const next = {start: 'c1', c1: 'c2', c2: 'c1'}; // c1 comes back two pages later
+  const looping = await scripted(t, (req, res) => {
+    const u = new URL(req.url, 'http://x');
+    if (u.pathname === '/manifest') return json(res, manifest({expected_count: 5, expected_ids: ids, expected_checksums: sums}));
+    const at = u.searchParams.get('cursor') ?? 'start';
+    json(res, page({items: [{order_id: ids[['start', 'c1', 'c2'].indexOf(at)]}], next_cursor: next[at]}));
+  });
+  await assert.rejects(readFeed('orders', looping, FAST), {code: 'repeated_cursor'});
+  const stuffed = await scripted(t, (req, res) => req.url === '/manifest' ? json(res, manifest())
+    : json(res, page({items: Array.from({length: 6}, (_, i) => ({order_id: 'X' + i}))})));
+  await assert.rejects(readFeed('orders', stuffed, {...FAST, maxPageRecords: 5}), {code: 'invalid_page'});
+});
+
+test('the wait a feed asks for with Retry-After is honoured, up to the limit', async t => {
+  const {urls} = await setup(t, {orders: {scenario: 'temporary_failure'}});
+  const waits = [];
+  const sleep = async ms => { waits.push(ms); };
+  assert.equal((await readFeed('orders', urls.orders, {...FAST, maxWaitMs: 5000, sleep})).items.length, 9);
+  assert.deepEqual(waits, [1000, 1000]); // the feed said 1 second, twice
+  waits.length = 0;
+  await readFeed('orders', urls.orders, {...FAST, maxWaitMs: 5000, sleep}); // fault already used up
+  assert.deepEqual(waits, []);
+});
+
+test('a read continues after the source restarts mid-way, with no record lost or repeated', async t => {
+  const {urls, swap, dir, outDir} = await setup(t, {orders: {scenario: 'temporary_failure'}});
+  let waits = 0;
+  // The order system fails on page two. While the reader waits, it is restarted.
+  // The reader may need one more attempt, because its old connection is gone.
+  const sleep = async () => { if (waits++ === 0) await swap('orders', {}); };
+  const result = await pull({ordersUrl: urls.orders, supportUrl: urls.support, outDir, asOf: AS_OF, ...FAST, sleep});
+  assert.ok(waits >= 1 && waits <= 3, 'waits ' + waits);
+  assert.equal(result.orders, 9);
+  assert.equal(fs.readFileSync(path.join(outDir, 'commitments.csv'), 'utf8'),
+    fs.readFileSync(path.join(root, 'examples/incident/commitments.csv'), 'utf8'));
+  assert.equal(run(outDir, path.join(dir, 'proposal')).hit_rows, 5);
+});
+
+test('checking sixty thousand IDs stays fast', () => {
+  const ids = Array.from({length: 60000}, (_, i) => 'K' + i);
+  const read = feed => ({feed, items: [], manifest: {tenant: 'demo', expected_ids: ids, expected_count: ids.length}});
+  const orders = read('orders');
+  orders.items = ids.slice(1).map(id => ({order_id: id}));
+  const started = Date.now();
+  assert.throws(() => verifyPair(orders, read('support'), {asOf: AS_OF}), {code: 'missing_record', message: /missing K0/});
+  orders.items = [...ids, 'K-extra'].map(id => ({order_id: id}));
+  assert.throws(() => verifyPair(orders, read('support'), {asOf: AS_OF}), {code: 'unexpected_record'});
+  assert.ok(Date.now() - started < 1000, 'took ' + (Date.now() - started) + ' ms');
 });

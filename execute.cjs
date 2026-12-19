@@ -7,7 +7,13 @@ const {apply} = require('./demo/ledger.cjs');
 
 // Local exercise only. A CLI switch simulates review and does not authenticate a manager.
 const RECHECKED = Symbol('live feeds rechecked');
-const fromFeeds = input => fs.existsSync(path.join(input,'source.json'));
+// Pulled input is marked twice: source.json exists, and manifest.json says so.
+// Either mark is enough to require the live re-check.
+function fromFeeds(input) {
+  if (fs.existsSync(path.join(input,'source.json'))) return true;
+  try { return JSON.parse(fs.readFileSync(path.join(input,'manifest.json'),'utf8'))?.pulled_from_feeds === true; }
+  catch { return false; }
+}
 
 function execute(input,output,db,flag,proof) {
   if(flag!==undefined && flag!=='--approve') throw Error('Unknown approval flag');

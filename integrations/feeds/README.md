@@ -46,6 +46,11 @@ node execute.cjs runs/pulled runs/proposal runs/demo.sqlite --approve
 | Accounts | `organization_id` equals the tenant. Known ticket status | `wrong_organization`, `invalid_record` |
 | Orders | Customer exists in the support feed. Whole USD cents. Known status. Times are whole hours from the origin | `missing_account`, `invalid_record` |
 | Both feeds | Each record's recomputed fingerprint equals its entry in `expected_checksums`, so the message names the record. Then the whole set equals `content_sha256` | `content_mismatch` |
+| Orders | The amounts add up to the source's control total `expected_total_cents` | `total_mismatch` |
+| Each request | Redirects are never followed | `redirect_refused` |
+| Each response | No larger than 5 MB | `response_too_large` |
+| Each feed | The whole read, retries included, finishes within two minutes | `deadline_exceeded` |
+| Anything else | A malformed value that no specific check anticipated is still a block, never a crash | `invalid_record` |
 | Both feeds | `captured_at` is not older than the limit and not in the future | `stale`, `clock_mismatch` |
 | Both feeds | The two `captured_at` times are within the skew limit of each other | `snapshot_skew` |
 
@@ -77,14 +82,36 @@ A folder without `source.json`, such as `examples/incident`, behaves exactly as 
 | `pull.cjs` | `pull({ordersUrl, supportUrl, outDir})` and the command line. Writes `commitments.csv`, `accounts.csv`, `manifest.json` and `source.json` |
 | `recheck.cjs` | `recheck(inputDir, options)`. The second look before approval |
 | `demo.cjs` | Starts both mocks, pulls, runs the engine and prints the outcome |
-| `feeds.test.cjs` | 42 tests |
+| `feeds.test.cjs` | 51 tests |
 
 `source.json` records each system's address, which snapshot the saved files came from, their fingerprints and the time of verification.
+
+## How the folder is saved
+
+All four files are written into a hidden working folder and then renamed into place in one step. A crash or a full disk leaves no folder under the name you chose.
+
+A pulled folder is marked twice: `source.json` exists, and `manifest.json` contains `"pulled_from_feeds": true`. Either mark makes `execute.cjs` read both systems again. Removing `source.json` does not turn the folder into plain CSV input. It makes approval fail with `invalid_source`.
+
+The address of each system is part of the proposal's evidence. Pointing `source.json` at a different address after the proposal was built invalidates the proposal.
+
+## What an independent review found
+
+After the suite was fully green, a separate reviewer was asked to break the code. It confirmed these defects, each now fixed and covered by a test:
+
+- `source.json` was written last and was the only mark of a pulled folder. A pull killed between writes left a folder that approved with both systems down.
+- A value such as `{"toString": 1}` where text was expected crashed the reader with a program error instead of a block.
+- Redirects were followed, so the local-address check covered only the first address.
+- The source address in `source.json` could be changed after the proposal without invalidating it.
+- There was no limit on total read time or on the size of one answer.
+- The ID check slowed sharply with size: 6 seconds for 60,000 orders.
+- A field named `__proto__` was left out of the fingerprint.
+- Several tests asserted less than their names said: no test failed a write, counted requests after a rejected token, or exercised non-adjacent cursor reuse, the Retry-After wait, and the amount and ID bounds.
 
 ## Limitations
 
 - The re-check and the ledger write are two steps. A source could still change in the instant between them. Closing that needs the destination system to accept a snapshot ID with the write, which is Phase 5 work.
 - The two feeds are not one transaction. Each is checked against its own snapshot, and the skew limit only bounds how far apart they were captured. A change inside that window in one system is not visible.
-- The whole dataset is held in memory. Tested with 2,000 orders through the full pipeline. Not designed for millions.
+- The whole dataset is held in memory, with a limit of 100,000 records per feed. Tested with 2,000 orders through the full pipeline.
+- The marks on a pulled folder stop accidents, not a person with access to the files. Someone who edits `manifest.json` and deletes `source.json` has made a CSV folder. Preventing that needs signed snapshots or a database, not files.
 - Only local addresses are accepted. Connecting a real system needs HTTPS, real credentials handling and a reviewed allow-list first.
 - Nothing is stored in PostgreSQL yet. The saved folder is the only persistence.

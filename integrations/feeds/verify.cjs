@@ -15,11 +15,9 @@ function fingerprint(items, idKey) {
   return crypto.createHash('sha256').update(JSON.stringify(byId.map(item => sortedFields(item)))).digest('hex');
 }
 
-const sortedFields = item => {
-  const sorted = {};
-  for (const key of Object.keys(item).sort()) sorted[key] = item[key];
-  return sorted;
-};
+// Object.fromEntries keeps every field as an ordinary own field, including
+// awkward names such as "__proto__", so nothing is silently dropped.
+const sortedFields = item => Object.fromEntries(Object.entries(item).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)));
 const recordFingerprint = item => crypto.createHash('sha256').update(JSON.stringify(sortedFields(item))).digest('hex');
 
 // Received IDs must equal the IDs the source promised. Count alone is not
@@ -29,11 +27,9 @@ function checkIds({feed, manifest, items}) {
   for (const id of manifest.expected_ids) {
     if (!received.has(id)) throw new FeedProblem('missing_record', feed + ' incomplete, missing ' + id);
   }
+  const promised = new Set(manifest.expected_ids);
   for (const id of received) {
-    if (!manifest.expected_ids.includes(id)) throw new FeedProblem('unexpected_record', feed + ' unexpected ID ' + id);
-  }
-  if (items.length !== manifest.expected_count) {
-    throw new FeedProblem('count_mismatch', feed + ' sent ' + items.length + ' records, expected ' + manifest.expected_count);
+    if (!promised.has(id)) throw new FeedProblem('unexpected_record', feed + ' unexpected ID ' + id);
   }
 }
 
@@ -53,7 +49,7 @@ function checkFresh({feed, manifest}, asOf, maxAgeHours) {
 }
 
 // Verify both feeds together and return engine rows in source order.
-function verifyPair(orders, support, {tenant = 'demo', asOf = new Date(), maxAgeHours = 24, maxSkewMinutes = 60} = {}) {
+function checkPair(orders, support, {tenant = 'demo', asOf = new Date(), maxAgeHours = 24, maxSkewMinutes = 60} = {}) {
   if (!(asOf instanceof Date) || Number.isNaN(asOf.getTime())) throw Error('asOf must be a valid date');
   if (!(Number.isFinite(maxAgeHours) && maxAgeHours > 0)) throw Error('maxAgeHours must be a positive number');
   if (!(Number.isFinite(maxSkewMinutes) && maxSkewMinutes >= 0)) throw Error('maxSkewMinutes must be zero or more');
@@ -67,6 +63,9 @@ function verifyPair(orders, support, {tenant = 'demo', asOf = new Date(), maxAge
 
   const tickets = new Map();
   for (const account of support.items) {
+    if (!validId(account.organization_id)) {
+      throw new FeedProblem('invalid_record', 'support account ' + account.customer_id + ' has no valid organization');
+    }
     if (account.organization_id !== tenant) {
       throw new FeedProblem('wrong_organization', 'support account ' + account.customer_id + ' belongs to ' + account.organization_id);
     }
@@ -108,9 +107,16 @@ function verifyPair(orders, support, {tenant = 'demo', asOf = new Date(), maxAge
         throw new FeedProblem('content_mismatch', read.feed + ' record ' + id + ' does not match the manifest fingerprint. One of its values differs from the source snapshot.');
       }
     }
+    // The per-record fingerprints and the whole-set fingerprint are two
+    // statements by the source. They must agree with each other too.
     if (fingerprint(read.items, ID_KEYS[read.feed]) !== read.manifest.content_sha256) {
-      throw new FeedProblem('content_mismatch', read.feed + ' records do not match the manifest fingerprint. A value differs from the source snapshot.');
+      throw new FeedProblem('content_mismatch', read.feed + ' manifest contradicts itself: its whole-set fingerprint does not match its records.');
     }
+  }
+  // Control total: the plain sum a finance person would compare.
+  const total = rows.reduce((sum, row) => sum + row.amount, 0);
+  if (total !== orders.manifest.expected_total_cents) {
+    throw new FeedProblem('total_mismatch', 'orders add up to ' + total + ' cents, the source states ' + orders.manifest.expected_total_cents);
   }
   for (const read of [orders, support]) checkFresh(read, asOf, maxAgeHours);
   // Each system is fresh on its own. They must also describe roughly the same
@@ -120,7 +126,20 @@ function verifyPair(orders, support, {tenant = 'demo', asOf = new Date(), maxAge
     throw new FeedProblem('snapshot_skew', 'The two snapshots were captured ' + Math.round(skewMinutes) + ' minutes apart, limit is ' + maxSkewMinutes);
   }
 
-  return {tenant, rows, accounts: [...tickets].map(([customer, ticket]) => ({customer, ticket}))};
+  return {tenant, rows, total, accounts: [...tickets].map(([customer, ticket]) => ({customer, ticket}))};
+}
+
+// Data from a source can be malformed in ways no single check anticipates.
+// Whatever goes wrong while examining it is reported as a block, never a crash.
+function verifyPair(orders, support, options) {
+  try {
+    return checkPair(orders, support, options);
+  } catch (error) {
+    if (error instanceof TypeError || error instanceof RangeError) {
+      throw new FeedProblem('invalid_record', 'A record is malformed and could not be examined');
+    }
+    throw error;
+  }
 }
 
 module.exports = {verifyPair, fingerprint, recordFingerprint};
