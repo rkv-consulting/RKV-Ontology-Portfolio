@@ -1,5 +1,7 @@
 # RKV | Enterprise deployment design
 
+See [the batch implementation](PILOT-V2.md) for the controls tested so far. This document describes the deployment target.
+
 **Current decision • Demonstration only.** [The lab audit](HTTP-LAB.md) separates measured behavior from proposed work. The next product is an operations review queue for one authorized customer. It should be useful with all language models switched off.
 
 ## 1. Give the customer one repeatable installation process

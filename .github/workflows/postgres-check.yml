@@ -1,0 +1,36 @@
+name: PostgreSQL pilot
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  migration:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    container: postgres:17-bookworm
+    services:
+      db:
+        image: postgres:17-bookworm
+        env:
+          POSTGRES_PASSWORD: local-ci-only
+          POSTGRES_DB: rkv_test
+        options: >-
+          --health-cmd "pg_isready -U postgres -d rkv_test"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Apply migration and check isolated identities
+        env:
+          PGPASSWORD: local-ci-only
+        run: psql -X -h db -U postgres -d rkv_test -v ON_ERROR_STOP=1 -f postgres/001_pilot.sql -f postgres/smoke.sql
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Test immutable publication under an ingestion login
+        env:
+          PGPASSWORD: local-ci-only
+          PGUSER: postgres
+          PGDATABASE: rkv_test
+          PGHOST: db
+        run: node postgres/bridge-smoke.cjs

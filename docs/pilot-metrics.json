@@ -1,0 +1,137 @@
+{
+  "node": "v24.24.0",
+  "platform": "linux",
+  "arch": "x64",
+  "seed": 42,
+  "limit": 100,
+  "capturedAt": "2026-12-17T09:00:00.000Z",
+  "scope": "Three pairs of independent processes. Loopback HTTP, 10000 synthetic orders. Both paths include initial read, proposal, simulated approval, ticket writes and desk restart after a lost response. Dispatch time and source requests exclude verification, replay, restart checks and extra warm samples. Treatment includes multiple changes. This is not an isolated HTTP latency benchmark.",
+  "baseline": "Previous single-customer strategy on current mocks and queue. No snapshot cache. One initial read plus two full reads per customer.",
+  "check": "Identical selected action keys, late order count and exposed cents across strategies. Confirmed read-back for every action. Pilot also checks durable destination count, distinct receipts and duplicate replay.",
+  "medians": {
+    "oldMs": 13562,
+    "currentMs": 1008,
+    "coldMs": 800,
+    "warmMs": 16.68,
+    "dispatchSpeedup": 13.45
+  },
+  "samples": [
+    {
+      "old": {
+        "orders": 10000,
+        "requests": 7038,
+        "reads": 51,
+        "posts": 25,
+        "elapsedMs": 13368,
+        "lateOrders": 613,
+        "exposedCents": 38852800
+      },
+      "current": {
+        "orders": 10000,
+        "requests": 142,
+        "imports": 1,
+        "versionChecks": 3,
+        "hit": 2,
+        "reloaded": 1,
+        "approvalCount": 25,
+        "elapsedMs": 1008,
+        "crashRecovered": true,
+        "coldRequests": 138,
+        "coldMs": 800,
+        "ticketPosts": 25,
+        "ticketLookups": 25,
+        "receiptCount": 25,
+        "restartRequests": 2,
+        "restartMs": 108,
+        "additionalWarmRequests": 10,
+        "warmTimesMs": [
+          17.4,
+          17.24,
+          29.7,
+          16.68,
+          12.32
+        ],
+        "totalSourceRequests": 154,
+        "runTimeMs": 1277
+      }
+    },
+    {
+      "old": {
+        "orders": 10000,
+        "requests": 7038,
+        "reads": 51,
+        "posts": 25,
+        "elapsedMs": 15973,
+        "lateOrders": 613,
+        "exposedCents": 38852800
+      },
+      "current": {
+        "orders": 10000,
+        "requests": 142,
+        "imports": 1,
+        "versionChecks": 3,
+        "hit": 2,
+        "reloaded": 1,
+        "approvalCount": 25,
+        "elapsedMs": 1080,
+        "crashRecovered": true,
+        "coldRequests": 138,
+        "coldMs": 862,
+        "ticketPosts": 25,
+        "ticketLookups": 25,
+        "receiptCount": 25,
+        "restartRequests": 2,
+        "restartMs": 90,
+        "additionalWarmRequests": 10,
+        "warmTimesMs": [
+          20.79,
+          15.62,
+          16.18,
+          11.74,
+          12.05
+        ],
+        "totalSourceRequests": 154,
+        "runTimeMs": 1305
+      }
+    },
+    {
+      "old": {
+        "orders": 10000,
+        "requests": 7038,
+        "reads": 51,
+        "posts": 25,
+        "elapsedMs": 13562,
+        "lateOrders": 613,
+        "exposedCents": 38852800
+      },
+      "current": {
+        "orders": 10000,
+        "requests": 142,
+        "imports": 1,
+        "versionChecks": 3,
+        "hit": 2,
+        "reloaded": 1,
+        "approvalCount": 25,
+        "elapsedMs": 858,
+        "crashRecovered": true,
+        "coldRequests": 138,
+        "coldMs": 690,
+        "ticketPosts": 25,
+        "ticketLookups": 25,
+        "receiptCount": 25,
+        "restartRequests": 2,
+        "restartMs": 135,
+        "additionalWarmRequests": 10,
+        "warmTimesMs": [
+          17.97,
+          23.9,
+          32.08,
+          12.75,
+          14.99
+        ],
+        "totalSourceRequests": 154,
+        "runTimeMs": 1157
+      }
+    }
+  ]
+}

@@ -9,17 +9,26 @@ const ACCOUNT_IDS = ['C8', 'C1', 'C9', 'C7'];
 test('two feeds run independently on different ports and publish their manifests', async t => {
   const [orders, support] = await Promise.all([start(t, 'orders'), start(t, 'support')]);
   assert.notEqual(orders, support);
-  assert.deepEqual((await get(orders + '/manifest')).body, {
+  // Per-record fingerprints are checked separately so the rest can be pinned exactly.
+  const manifest = async url => {
+    const {expected_checksums: sums, ...rest} = (await get(url + '/manifest')).body;
+    assert.deepEqual(Object.keys(sums), rest.expected_ids);
+    assert.ok(Object.values(sums).every(v => /^[0-9a-f]{64}$/.test(v)) && new Set(Object.values(sums)).size === rest.expected_count);
+    return rest;
+  };
+  assert.deepEqual(await manifest(orders), {
     feed: 'orders', tenant: 'demo',
     snapshot_id: 'orders-incident-snap-0001', batch_id: 'orders-incident-batch-0001',
     captured_at: '2026-12-18T12:00:00.000Z', time_origin: '2026-12-17T00:00:00.000Z',
-    expected_count: 9, expected_ids: ORDER_IDS
+    expected_count: 9, expected_ids: ORDER_IDS, expected_total_cents: 605335,
+    content_sha256: '2873a41c0940b058ea854e2cf6b781c47b50f727e12821f71927f2174695c7af'
   });
-  assert.deepEqual((await get(support + '/manifest')).body, {
+  assert.deepEqual(await manifest(support), {
     feed: 'support', tenant: 'demo',
     snapshot_id: 'support-incident-snap-0001', batch_id: 'support-incident-batch-0001',
     captured_at: '2026-12-18T12:00:00.000Z', time_origin: '2026-12-17T00:00:00.000Z',
-    expected_count: 4, expected_ids: ACCOUNT_IDS
+    expected_count: 4, expected_ids: ACCOUNT_IDS,
+    content_sha256: 'add1529bf57d039ed597f13de04d35def9022a7d57f1f516bd306ec43f897954'
   });
   // Each system only knows its own collection.
   assert.equal((await get(orders + '/accounts')).status, 404);
@@ -87,14 +96,17 @@ test('limit changes the page size and a cursor resumes exactly where the last pa
 test('incorrect requests get a clear error and never a partial page', async t => {
   const orders = await start(t, 'orders'), support = await start(t, 'support');
   const supportCursor = (await get(support + '/accounts')).body.next_cursor;
-  const pastEnd = Buffer.from(JSON.stringify({v: 1, feed: 'orders', offset: 9})).toString('base64url');
-  const negative = Buffer.from(JSON.stringify({v: 1, feed: 'orders', offset: -2})).toString('base64url');
+  // Take a real cursor and edit the position inside it. The signature no longer matches.
+  const real = (await get(orders + '/commitments')).body.next_cursor;
+  const edit = offset => Buffer.from(JSON.stringify({...JSON.parse(Buffer.from(real, 'base64url')), offset})).toString('base64url');
+  const pastEnd = edit(9), negative = edit(-2), skipAhead = edit(6);
   for (const [path, status, code] of [
     ['/commitments?cursor=not-a-cursor', 400, 'invalid_cursor'],
     ['/commitments?cursor=', 400, 'invalid_cursor'],
     ['/commitments?cursor=' + supportCursor, 400, 'invalid_cursor'], // issued by the other system
     ['/commitments?cursor=' + pastEnd, 400, 'invalid_cursor'],
     ['/commitments?cursor=' + negative, 400, 'invalid_cursor'],
+    ['/commitments?cursor=' + skipAhead, 400, 'invalid_cursor'],
     ['/commitments?limit=0', 400, 'invalid_limit'],
     ['/commitments?limit=101', 400, 'invalid_limit'],
     ['/commitments?limit=two', 400, 'invalid_limit'],
@@ -141,4 +153,37 @@ test('complete data read over HTTP still gives five late orders, four customers 
     exposedCents: 209325,
     tasks: ['C9', 'C7']
   });
+});
+
+test('a cursor from a different snapshot is refused with 409', async t => {
+  const current = await start(t, 'orders');
+  const older = await start(t, 'orders', {scenario: 'stale'}); // serves snapshot 0000
+  const oldCursor = (await get(older + '/commitments')).body.next_cursor;
+  const {status, body} = await get(current + '/commitments?cursor=' + oldCursor);
+  assert.equal(status, 409);
+  assert.equal(body.error.code, 'snapshot_mismatch');
+  const other = await start(t, 'orders', {dataset: 'synthetic'});
+  assert.equal((await get(other + '/commitments?cursor=' + (await get(current + '/commitments')).body.next_cursor)).status, 409);
+});
+
+test('an optional access token protects data but not the health check', async t => {
+  const url = await start(t, 'orders', {token: 'local-test-token'}); // fictional value for the mock only
+  for (const path of ['/manifest', '/commitments']) {
+    const response = await fetch(url + path);
+    assert.equal(response.status, 401);
+    assert.equal(response.headers.get('www-authenticate'), 'Bearer');
+    assert.equal((await response.json()).error.code, 'unauthorized');
+    assert.equal((await fetch(url + path, {headers: {authorization: 'Bearer wrong-token'}})).status, 401);
+    assert.equal((await fetch(url + path, {headers: {authorization: 'Bearer local-test-token'}})).status, 200);
+  }
+  assert.equal((await get(url + '/health')).status, 200);
+  const {create} = require('../orders/server.cjs');
+  assert.throws(() => create({token: 'short'}), /token must be/);
+});
+
+test('captured-at "now" produces a snapshot that is fresh against the real clock', async t => {
+  const before = Date.now();
+  const manifest = (await get(await start(t, 'support', {capturedAt: 'now'}) + '/manifest')).body;
+  const captured = Date.parse(manifest.captured_at);
+  assert.ok(captured >= before - 1000 && captured <= Date.now() + 1000);
 });

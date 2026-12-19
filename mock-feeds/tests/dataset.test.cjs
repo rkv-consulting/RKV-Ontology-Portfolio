@@ -75,3 +75,23 @@ test('both servers serve the same synthetic world and the engine accepts it', as
   const again = await start(t, 'orders', options);
   assert.deepEqual((await walk(again, 'orders')).items, read.items);
 });
+
+test('the synthetic generator matches the commerce generator in demo/core.js', () => {
+  const core = require('../../demo/core.js');
+  const world = loadWorld({dataset: 'synthetic', seed: 42, count: 500});
+  const tickets = new Map(world.accounts.map(a => [a.customer_id, a.ticket_status === 'open']));
+  const ours = world.commitments.map(c => ({tenant: world.tenant, id: c.order_id, customer: c.customer_id, resource: c.resource_id,
+    planned: isoToHour(world.time_origin, c.planned_completion_at), due: isoToHour(world.time_origin, c.promised_deadline_at),
+    amount: c.amount_cents, state: c.status, ticket: tickets.get(c.customer_id)}));
+  assert.deepEqual(ours, [...core.rows('commerce', 500, 42)]);
+});
+
+test('ten thousand orders can be generated, served and read in full', async t => {
+  const options = {dataset: 'synthetic', seed: 42, count: 10000};
+  const url = await start(t, 'orders', options);
+  const manifest = (await get(url + '/manifest')).body;
+  const read = await walk(url, 'orders', {limit: 100, maxPages: 200});
+  assert.equal(read.finished, true);
+  assert.equal(read.pages.length, 100);
+  assert.deepEqual(read.items.map(i => i.order_id), manifest.expected_ids);
+});

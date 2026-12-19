@@ -35,9 +35,18 @@ Every server answers three paths. Anything else is 404. Any method other than GE
   "captured_at": "2026-12-18T12:00:00.000Z",
   "time_origin": "2026-12-17T00:00:00.000Z",
   "expected_count": 9,
-  "expected_ids": ["K1", "K2", "K3", "K4", "K5", "K6", "K7", "K8", "K9"]
+  "expected_ids": ["K1", "K2", "K3", "K4", "K5", "K6", "K7", "K8", "K9"],
+  "content_sha256": "2873a41c0940b058ea854e2cf6b781c47b50f727e12821f71927f2174695c7af",
+  "expected_total_cents": 605335,
+  "expected_checksums": {"K1": "…64 hex characters…", "K2": "…", "…": "…"}
 }
 ```
+
+`content_sha256` is a fingerprint of every record's values. To recompute it: sort the received records by ID, sort each record's fields by name, write the list as compact JSON (`JSON.stringify`), and take the SHA-256 in hex. It does not depend on page size or arrival order. If one value differs, the fingerprint differs.
+
+`expected_total_cents` is a control total: the sum of every order amount in the snapshot. Only the order system publishes it.
+
+`expected_checksums` holds one fingerprint per record, keyed by ID, so a consumer can name the record that differs. Recipe for one record: sort its fields by name, write it as compact JSON, take the SHA-256 in hex.
 
 **`GET /commitments`** or **`GET /accounts`** returns one page. Query parameters: `cursor` (the `next_cursor` from the previous page) and `limit` (1 to 100, default 2). Unknown or repeated parameters are rejected.
 
@@ -59,7 +68,7 @@ Every server answers three paths. Anything else is 404. Any method other than GE
       "updated_at": "2026-12-18T11:45:00.000Z"
     }
   ],
-  "next_cursor": "eyJ2IjoxLCJmZWVkIjoib3JkZXJzIiwib2Zmc2V0IjoyfQ"
+  "next_cursor": "eyJ2IjoyLCJmZWVkIjoib3JkZXJzIiwic25hcHNob3QiOiJvcmRlcnMtaW5jaWRlbnQtc25hcC0wMDAxIiwib2Zmc2V0IjoyLCJzaWciOiI0NDFiNDk4YmM1NTA3NGIwMzAwNmQxN2IifQ"
 }
 ```
 
@@ -69,11 +78,11 @@ A support record looks like this.
 {"customer_id": "C8", "organization_id": "demo", "ticket_status": "open", "updated_at": "2026-12-18T11:45:00.000Z"}
 ```
 
-`next_cursor` is `null` on the last page. Treat a cursor as opaque text. A cursor from one feed is rejected by the other.
+`next_cursor` is `null` on the last page. Treat a cursor as opaque text. Cursors are signed and name their snapshot: an edited cursor or one from the other feed gets 400 `invalid_cursor`, and a cursor from a different snapshot gets 409 `snapshot_mismatch`, which means start again from the first page.
 
 **`GET /health`** returns `{"status": "ok", "feed": "orders"}`. Use it to wait for startup.
 
-Errors use one shape: `{"error": {"code": "invalid_cursor", "message": "..."}}`. Codes are `invalid_cursor`, `invalid_limit`, `invalid_query` (400), `not_found` (404), `method_not_allowed` (405), `temporarily_unavailable` (503, with a `Retry-After` header) and `internal_error` (500).
+Errors use one shape: `{"error": {"code": "invalid_cursor", "message": "..."}}`. Codes are `invalid_cursor`, `invalid_limit`, `invalid_query` (400), `unauthorized` (401), `not_found` (404), `method_not_allowed` (405), `snapshot_mismatch` (409), `rate_limited` (429, with `Retry-After`), `temporarily_unavailable` (503, with `Retry-After`) and `internal_error` (500).
 
 ## Mapping to the existing engine
 
@@ -95,7 +104,7 @@ With both healthy feeds the engine returns five newly late orders, four affected
 
 ## Failure scenarios
 
-Choose one per server with `--scenario NAME`. Run `node mock-feeds/orders/server.cjs --list-scenarios` for the list. Scenarios are deterministic: the same requests always produce the same responses.
+Choose with `--scenario NAME`. Combine several with commas, for example `--scenario missing_record,timeout` (at most one of `timeout`, `temporary_failure` and `rate_limited`). Run `node mock-feeds/orders/server.cjs --list-scenarios` for the list. Scenarios are deterministic: the same requests always produce the same responses.
 
 | Scenario | What the feed does | How a consumer can tell |
 |---|---|---|
@@ -105,15 +114,16 @@ Choose one per server with `--scenario NAME`. Run `node mock-feeds/orders/server
 | `missing_final_page` | Second-to-last page says `next_cursor: null` | Fewer records than `expected_count` |
 | `duplicate_record` | K4 ends page 2 and starts page 3 (support: C1) | Same ID twice |
 | `unknown_customer` | K5 points to C404 (support: C7 served as C77) | Customer missing from the other feed, or manifest ID mismatch |
-| `misassigned_customer` | Orders only. K3 moves from C9 to C7 | **Not detectable from the manifest.** See limitations |
+| `misassigned_customer` | Orders only. K3 moves from C9 to C7 | IDs and counts all match. Only the fingerprints differ. `expected_checksums` points at K3 |
 | `wrong_organization` | Support only. C7 is tagged `other-org` | `organization_id` differs from `manifest.tenant` |
 | `stale` | Every page is snapshot `0000`. K8 still open (support: C8 ticket not recorded). `updated_at` a day older | Page `snapshot_id` differs from the manifest |
 | `snapshot_change` | Page 1 is snapshot `0001`, later pages `0002`. K6 deadline one hour earlier (support: C9 gains a ticket) | `snapshot_id` not constant across pages |
 | `repeated_cursor` | Page 2 returns its own cursor as `next_cursor` | A cursor you already used comes back |
 | `timeout` | Page 2 gets no response. First attempt only | Client timeout, then retry the same cursor |
 | `temporary_failure` | Page 2 returns 503 twice, then succeeds | Retry with a limit |
+| `rate_limited` | Page 2 returns 429 twice, then succeeds | Wait for `Retry-After`, retry with a limit |
 
-`--fail-times N` changes how many attempts fail for `timeout` and `temporary_failure`. `--fail-times always` never recovers. A hung connection is closed by the server after 30 seconds.
+`--fail-times N` changes how many attempts fail for `timeout`, `temporary_failure` and `rate_limited`. `--fail-times always` never recovers. A hung connection is closed by the server after 30 seconds.
 
 ## Other options
 
@@ -122,11 +132,14 @@ Choose one per server with `--scenario NAME`. Run `node mock-feeds/orders/server
 | `--port N` | Listen on another port. `0` picks a free one and prints it |
 | `--page-size N` | Default records per page, 1 to 100 |
 | `--dataset synthetic --seed 42 --count 30` | Generated world of 10 to 10,000 orders. Same seed and count give identical records. Start both servers with the same values so customers line up |
-| `--captured-at 2026-12-19T08:00:00.000Z` | Move the snapshot time, for freshness tests against a real clock |
+| `--captured-at 2026-12-19T08:00:00.000Z` | Move the snapshot time. `--captured-at now` uses the current time, which makes the data fresh against a real clock but no longer identical between runs |
+| `--token TEXT` | Require the header `Authorization: Bearer TEXT` on `/manifest` and the data path. Also read from the `MOCK_FEED_TOKEN` environment variable. Use a made-up value. Never a real credential |
 
 Scenarios pick records by position, so they also run on synthetic data, but the record names in the table above describe the incident dataset.
 
-## For the consuming agent (Codex)
+## Consuming the feeds
+
+A working consumer lives in [`integrations/feeds/`](../integrations/feeds/README.md). It follows the read order below and saves a verified pair in the CSV format `run.cjs` already uses.
 
 Start servers inside tests without the command line.
 
@@ -138,14 +151,14 @@ const {url} = await server.listen(0);                       // free port
 await server.close();
 ```
 
-Options are `scenario`, `dataset`, `seed`, `count`, `pageSize`, `failTimes` (a number or `Infinity`), `capturedAt`, `hangMs` and `log`.
+Options are `scenario`, `dataset`, `seed`, `count`, `pageSize`, `failTimes` (a number or `Infinity`), `capturedAt`, `token`, `hangMs` and `log`.
 
 Suggested read order for a safe consumer:
 
 1. Fetch `/manifest` from both feeds. Check `feed` and `tenant`.
 2. Read pages until `next_cursor` is null. Use a request timeout. Retry 503 and timeouts on the same cursor a limited number of times. Stop if a cursor repeats or a page limit is exceeded.
 3. Require every page's `feed`, `snapshot_id` and `batch_id` to equal the manifest's.
-4. Require received IDs to equal `expected_ids` exactly: none missing, none extra, none repeated.
+4. Require received IDs to equal `expected_ids` exactly: none missing, none extra, none repeated. Then recompute the fingerprint and require it to equal `content_sha256`.
 5. Require every account's `organization_id` to equal the tenant and every order's `customer_id` to exist in the support feed.
 6. Compare `captured_at` with your own clock and freshness rule.
 7. Only then publish the pair of feeds to the decision engine. If any step fails, publish nothing.
@@ -160,14 +173,14 @@ Suggested read order for a safe consumer:
 | `shared/scenarios.cjs` | Failure recipes |
 | `shared/server.cjs` | HTTP layer |
 | `shared/cli.cjs` | Command-line options |
-| `tests/` | 31 tests. Root `node --test` also runs them |
+| `tests/` | 38 tests. Root `node --test` also runs them |
 
 ## Limitations
 
-- The manifest lists IDs only. A wrong value inside a record with a correct ID (`misassigned_customer`, or a changed amount) passes every manifest check. A content checksum in the manifest would close this gap and is not built.
-- Cursors are an encoded position, not signed. A client can forge one. They are also not tied to a snapshot, which is what lets `snapshot_change` happen silently.
-- No authentication, rate limiting, HTTPS or webhooks. Servers bind to 127.0.0.1 only.
-- One scenario per server at a time. Failure counters reset only when the server restarts.
-- Timestamps are fixed for reproducibility, so a consumer comparing `captured_at` with the real clock will see the default data as old. Use `--captured-at` or inject a clock in tests.
-- The synthetic generator follows the same recipe as the commerce profile in `demo/core.js` but is a separate implementation. It has not been checked for identical output.
-- Data is held in memory. The generator accepts up to 10,000 orders, but tests only exercise up to 50. No performance has been measured.
+- These are mocks for one computer. They bind to 127.0.0.1 and speak plain HTTP. There is no HTTPS.
+- The cursor signing key and the optional token are teaching devices. The key is a constant in the source code, so signing shows the behaviour of a protected cursor without being a secret.
+- A fingerprint names the record that differs, not the field. Finding the field needs the source's copy of the record.
+- The manifest and the pages come from the same server. In production the expected list should reach the consumer by a separate route, as the root README already notes for the CSV manifest.
+- Failure counters for `timeout`, `temporary_failure` and `rate_limited` reset only when the server restarts.
+- Scenarios pick records by position. Their descriptions name records from the incident dataset.
+- Data is held in memory. Tests generate, serve and read 10,000 orders in full. No timing or memory figures have been recorded.

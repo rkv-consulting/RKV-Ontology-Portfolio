@@ -1,5 +1,7 @@
 # RKV Ontology | From a read-only replay to a verified task
 
+**Earlier rehearsal.** See [the newer batch pilot](PILOT-V2.md) for measured single-customer versus batch results, persistent snapshots and a separate ticket server. The estimates below describe the original implementation.
+
 **Decision • Stay in the local lab.** The new HTTP path demonstrates a supervised internal action against a second database. No model, authenticated employee, hosted service or customer account participated. The CSV path and browser simulation remain separate demonstrations.
 
 ## Reproduce it

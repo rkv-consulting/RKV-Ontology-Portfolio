@@ -1,0 +1,188 @@
+-- Run once against an empty, dedicated PostgreSQL 17 pilot database.
+-- All rkv_* roles below are groups. Administrators provision login identities.
+BEGIN;
+CREATE ROLE rkv_ingest NOLOGIN;
+CREATE ROLE rkv_plan NOLOGIN;
+CREATE ROLE rkv_review NOLOGIN;
+CREATE ROLE rkv_dispatch NOLOGIN;
+CREATE ROLE rkv_verify NOLOGIN;
+CREATE ROLE rkv_outcome NOLOGIN;
+CREATE SCHEMA rkv;
+REVOKE ALL ON SCHEMA rkv FROM PUBLIC;
+SET LOCAL search_path = rkv, pg_catalog;
+GRANT USAGE ON SCHEMA rkv TO rkv_ingest, rkv_plan, rkv_review, rkv_dispatch, rkv_verify, rkv_outcome;
+
+-- Administrators alone may read or change this binding. Session identity stays
+-- fixed across SET ROLE. No tenant selector supplied by an agent is trusted.
+CREATE TABLE principal (
+  login name PRIMARY KEY,
+  tenant text NOT NULL CHECK (tenant <> ''),
+  sponsor text NOT NULL CHECK (sponsor <> ''),
+  enabled boolean NOT NULL DEFAULT true,
+  UNIQUE (tenant, login)
+);
+CREATE FUNCTION my_tenant() RETURNS text
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp
+AS $$ SELECT tenant FROM rkv.principal WHERE login = session_user AND enabled $$;
+REVOKE ALL ON FUNCTION my_tenant() FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION my_tenant() TO rkv_ingest, rkv_plan, rkv_review, rkv_dispatch, rkv_verify, rkv_outcome;
+
+CREATE TABLE snapshot (
+  tenant text NOT NULL,
+  version text NOT NULL,
+  captured_at timestamptz NOT NULL,
+  valid_until timestamptz NOT NULL CHECK (valid_until > captured_at),
+  source_pin jsonb NOT NULL CHECK (jsonb_typeof(source_pin) = 'object'
+                                    AND source_pin ?& ARRAY['orders','support']),
+  n_customers integer NOT NULL CHECK (n_customers >= 0),
+  n_resources integer NOT NULL CHECK (n_resources >= 0),
+  n_orders integer NOT NULL CHECK (n_orders >= 0),
+  n_tickets integer NOT NULL CHECK (n_tickets >= 0),
+  published_at timestamptz,
+  PRIMARY KEY (tenant, version),
+  UNIQUE (tenant, captured_at)
+);
+CREATE TABLE customer (
+  tenant text NOT NULL, version text NOT NULL, customer_id text NOT NULL,
+  has_open_ticket boolean, -- Account flag only. This does not identify a ticket.
+  PRIMARY KEY (tenant, version, customer_id),
+  FOREIGN KEY (tenant, version) REFERENCES snapshot
+);
+CREATE TABLE resource (
+  tenant text NOT NULL, version text NOT NULL, resource_id text NOT NULL,
+  PRIMARY KEY (tenant, version, resource_id),
+  FOREIGN KEY (tenant, version) REFERENCES snapshot
+);
+CREATE TABLE commitment (
+  tenant text NOT NULL, version text NOT NULL, order_id text NOT NULL,
+  customer_id text NOT NULL, resource_id text NOT NULL,
+  amount_usd_cents bigint NOT NULL CHECK (amount_usd_cents BETWEEN 0 AND 10000000000),
+  planned_at timestamptz NOT NULL, due_at timestamptz NOT NULL,
+  state text NOT NULL CHECK (state IN ('open','cancelled','completed')),
+  PRIMARY KEY (tenant, version, order_id),
+  UNIQUE (tenant, version, customer_id, order_id),
+  FOREIGN KEY (tenant, version, customer_id) REFERENCES customer,
+  FOREIGN KEY (tenant, version, resource_id) REFERENCES resource
+);
+CREATE INDEX open_resource_work ON commitment(tenant,version,resource_id,due_at) WHERE state='open';
+CREATE TABLE ticket (
+  tenant text NOT NULL, version text NOT NULL, ticket_id text NOT NULL,
+  customer_id text NOT NULL, order_id text, incident text,
+  state text NOT NULL CHECK (state IN ('open','closed')),
+  PRIMARY KEY (tenant, version, ticket_id),
+  FOREIGN KEY (tenant, version, customer_id) REFERENCES customer,
+  FOREIGN KEY (tenant, version, customer_id, order_id)
+    REFERENCES commitment(tenant, version, customer_id, order_id)
+);
+CREATE INDEX ticket_coverage ON ticket(tenant,version,customer_id,incident,order_id);
+
+-- Readers select one published version and hold it for the whole decision.
+-- Row locks serialize publication against late inserts. Only ingestion can
+-- update published_at. No application role can update a source object.
+CREATE FUNCTION require_staging() RETURNS trigger LANGUAGE plpgsql
+SET search_path = pg_catalog, rkv, pg_temp AS $$
+BEGIN
+  PERFORM 1 FROM snapshot WHERE tenant=NEW.tenant AND version=NEW.version
+    AND published_at IS NULL FOR SHARE;
+  IF NOT FOUND THEN RAISE EXCEPTION 'snapshot unavailable or sealed' USING ERRCODE='23514'; END IF;
+  RETURN NEW;
+END $$;
+CREATE FUNCTION seal() RETURNS trigger LANGUAGE plpgsql
+SET search_path = pg_catalog, rkv, pg_temp AS $$
+BEGIN
+  IF OLD.published_at IS NOT NULL OR NEW.published_at IS NULL
+    OR NEW.captured_at > clock_timestamp()
+    OR NEW.n_customers <> (SELECT count(*) FROM customer WHERE tenant=NEW.tenant AND version=NEW.version)
+    OR NEW.n_resources <> (SELECT count(*) FROM resource WHERE tenant=NEW.tenant AND version=NEW.version)
+    OR NEW.n_orders <> (SELECT count(*) FROM commitment WHERE tenant=NEW.tenant AND version=NEW.version)
+    OR NEW.n_tickets <> (SELECT count(*) FROM ticket WHERE tenant=NEW.tenant AND version=NEW.version)
+    THEN RAISE EXCEPTION 'invalid or incomplete publication' USING ERRCODE='23514'; END IF;
+  NEW.published_at := clock_timestamp();
+  RETURN NEW;
+END $$;
+CREATE TRIGGER publish BEFORE UPDATE ON snapshot FOR EACH ROW EXECUTE FUNCTION seal();
+CREATE VIEW active_snapshot WITH (security_invoker=true) AS
+  SELECT DISTINCT ON (tenant) * FROM snapshot WHERE published_at IS NOT NULL
+  ORDER BY tenant,captured_at DESC;
+
+-- Each immutable intent is a single internal review. A separate approver signs
+-- off on the exact digest and original actor. Only approved work is routable.
+CREATE TABLE intent (
+  tenant text NOT NULL, action_id text NOT NULL, version text NOT NULL,
+  customer_id text NOT NULL, incident text NOT NULL, destination text NOT NULL,
+  kind text NOT NULL CHECK (kind='internal_review'),
+  proposer name NOT NULL DEFAULT session_user CHECK (proposer=session_user),
+  digest text NOT NULL CHECK (digest ~ '^[0-9a-f]{64}$'),
+  evidence jsonb NOT NULL CHECK (jsonb_typeof(evidence)='object' AND evidence <> '{}'::jsonb),
+  cutoff timestamptz NOT NULL,
+  PRIMARY KEY (tenant,action_id),
+  UNIQUE (tenant,incident,customer_id,destination,kind),
+  UNIQUE (tenant,action_id,digest,proposer),
+  FOREIGN KEY (tenant,version,customer_id) REFERENCES customer,
+  FOREIGN KEY (tenant,proposer) REFERENCES principal(tenant,login)
+);
+CREATE TABLE approval (
+  tenant text NOT NULL, action_id text NOT NULL, digest text NOT NULL, proposer name NOT NULL,
+  reviewer name NOT NULL DEFAULT session_user CHECK (reviewer=session_user AND reviewer<>proposer),
+  approved_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+  PRIMARY KEY (tenant,action_id),
+  FOREIGN KEY (tenant,action_id,digest,proposer) REFERENCES intent(tenant,action_id,digest,proposer),
+  FOREIGN KEY (tenant,reviewer) REFERENCES principal(tenant,login)
+);
+CREATE TABLE receipt (
+  tenant text NOT NULL, action_id text NOT NULL, external_id text NOT NULL,
+  verifier name NOT NULL DEFAULT session_user CHECK (verifier=session_user),
+  readback jsonb NOT NULL CHECK (jsonb_typeof(readback)='object' AND readback<>'{}'::jsonb),
+  verified_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+  PRIMARY KEY (tenant,action_id), UNIQUE (tenant,external_id),
+  FOREIGN KEY (tenant,action_id) REFERENCES approval,
+  FOREIGN KEY (tenant,verifier) REFERENCES principal(tenant,login)
+);
+CREATE TABLE outcome (
+  tenant text NOT NULL, action_id text NOT NULL, source_ref text NOT NULL,
+  observed_by name NOT NULL DEFAULT session_user CHECK (observed_by=session_user),
+  result text NOT NULL CHECK (result IN ('completed','cancelled')),
+  observed_at timestamptz NOT NULL,
+  PRIMARY KEY (tenant,action_id), UNIQUE (tenant,source_ref),
+  FOREIGN KEY (tenant,action_id) REFERENCES receipt,
+  FOREIGN KEY (tenant,observed_by) REFERENCES principal(tenant,login)
+);
+
+-- An approval row doubles as a durable outbox entry. This view is a read-only
+-- eligibility projection. It does not claim work or make retries safe.
+CREATE VIEW pending_review WITH (security_invoker=true) AS
+  SELECT i.*, a.reviewer, a.approved_at
+  FROM intent i JOIN approval a USING(tenant,action_id)
+  JOIN active_snapshot s USING(tenant,version)
+  LEFT JOIN receipt r USING(tenant,action_id)
+  WHERE r.action_id IS NULL AND least(i.cutoff,s.valid_until)>clock_timestamp();
+
+DO $$
+DECLARE t text;
+BEGIN
+  FOREACH t IN ARRAY ARRAY['snapshot','customer','resource','commitment','ticket',
+                            'intent','approval','receipt','outcome'] LOOP
+    EXECUTE format('ALTER TABLE %I ENABLE ROW LEVEL SECURITY',t);
+    EXECUTE format('ALTER TABLE %I FORCE ROW LEVEL SECURITY',t);
+    EXECUTE format('CREATE POLICY scoped ON %I USING (tenant = (SELECT rkv.my_tenant()))
+                    WITH CHECK (tenant = (SELECT rkv.my_tenant()))',t);
+  END LOOP;
+  FOREACH t IN ARRAY ARRAY['customer','resource','commitment','ticket'] LOOP
+    EXECUTE format('CREATE TRIGGER guard BEFORE INSERT ON %I FOR EACH ROW EXECUTE FUNCTION require_staging()',t);
+  END LOOP;
+END $$;
+
+GRANT SELECT ON snapshot,customer,resource,commitment,ticket TO rkv_ingest,rkv_plan;
+GRANT INSERT (tenant,version,captured_at,valid_until,source_pin,n_customers,n_resources,n_orders,n_tickets),
+      UPDATE (published_at) ON snapshot TO rkv_ingest;
+GRANT INSERT ON customer,resource,commitment,ticket TO rkv_ingest;
+GRANT SELECT ON active_snapshot TO rkv_ingest,rkv_plan,rkv_dispatch;
+GRANT INSERT ON intent TO rkv_plan;
+GRANT SELECT ON intent TO rkv_plan,rkv_review,rkv_dispatch,rkv_verify;
+GRANT INSERT (tenant,action_id,digest,proposer) ON approval TO rkv_review;
+GRANT SELECT ON approval TO rkv_review,rkv_dispatch,rkv_verify;
+GRANT SELECT ON snapshot,pending_review TO rkv_dispatch;
+GRANT INSERT (tenant,action_id,external_id,readback) ON receipt TO rkv_verify;
+GRANT SELECT ON receipt TO rkv_verify,rkv_dispatch,rkv_outcome;
+GRANT SELECT,INSERT ON outcome TO rkv_outcome;
+COMMIT;

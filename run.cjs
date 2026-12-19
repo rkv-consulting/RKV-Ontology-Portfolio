@@ -13,12 +13,26 @@ function preview(input,sector='commerce',incident='demo-001'){
   data.sector = sector;
   const decision = model.plan(data,policy);
   // The imported files are restricted to a fictional rehearsal. Keep the real-input audit read-only.
+  // Input pulled from the feeds says which snapshot of each system it came from.
+  // Carry that into the evidence so every proposal names its exact sources.
+  const sourceFile = path.join(input,'source.json');
+  let source;
+  if (fs.existsSync(sourceFile)) {
+    let feeds;
+    try { feeds = JSON.parse(fs.readFileSync(sourceFile,'utf8'))?.feeds; } catch { feeds = null; }
+    if (!feeds?.orders || !feeds?.support) throw Error('Invalid source.json. Pull the feeds again.');
+    // The address is included so the proposal also fixes WHERE approval will look again.
+    source = Object.fromEntries(['orders','support'].map(feed=>{
+      const f = feeds[feed];
+      return [feed,{url:f.url,snapshot_id:f.snapshot_id,batch_id:f.batch_id,captured_at:f.captured_at,content_sha256:f.content_sha256}];
+    }));
+  }
   const tasks = decision.selected.map(({customer,count,exposure})=>
     ({customer,count,exposure,owner:model.profiles[sector].owner}));
   const results = {
     summary: summary(data,policy),
     tasks: {tenant:'demo',incident,tasks},
-    evidence: {incident,sector,policy,resource:data.resource,customers:data.impacted}
+    evidence: {incident,sector,policy,resource:data.resource,customers:data.impacted,...(source&&{source})}
   };
   const route = !tasks.length ? 'none' : decision.cost <= 1200 ? 'automatic' : 'review';
   const fingerprint = require('node:crypto').createHash('sha256')

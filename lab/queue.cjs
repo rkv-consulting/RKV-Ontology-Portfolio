@@ -1,32 +1,53 @@
 'use strict';
-// The queue is a local transactional outbox. No model has an arbitrary write
-// method. A production service must derive identity from authenticated context.
+// Local transactional outbox. A production service must derive the caller
+// identity, source access and permission checks from authenticated context.
 const {DatabaseSync} = require('node:sqlite');
 const {isDeepStrictEqual} = require('node:util');
 const {digest} = require('../integrations/http/pair.cjs');
 
-function proposal(view, customer) {
-  const c = view.forecast.cases.find(c=>c.customer===customer);
-  if (!c?.eligible) throw Error('No eligible action');
+function proposals(view) {
   const {tenant,incident,owner,version}=view.context;
   if (tenant!=='demo' || version!=='review-v2') throw Error('Invalid scope');
-  const key=[tenant,incident,'internal_review',customer].join('/');
-  const payload={tenant,incident,customer,kind:'internal_review',owner,orderIds:c.orderIds,
-    exposureCents:c.exposureCents};
-  const evidence={context:view.context,case:c,fingerprint:view.fingerprint};
-  const token=digest({key,payload,evidence});
-  return {key,payload,evidence,token};
+  const byCustomer=new Map();
+  for (const c of view.forecast.cases) {
+    if (!c.eligible) continue;
+    if (byCustomer.has(c.customer)) throw Error('Ambiguous eligible customer');
+    byCustomer.set(c.customer,c);
+  }
+  return customer=>{
+    const c=byCustomer.get(customer);
+    if (!c) return null;
+    const key=[tenant,incident,'internal_review',customer].join('/');
+    const payload={tenant,incident,customer,kind:'internal_review',owner,orderIds:c.orderIds,
+      exposureCents:c.exposureCents};
+    const evidence={context:view.context,case:c,fingerprint:view.fingerprint};
+    if(view.version!==undefined) evidence.snapshotVersion=view.version;
+    return {key,payload,evidence,token:digest({key,payload,evidence})};
+  };
+}
+
+function intact(key,p) {
+  return p.key===key && digest({key,payload:p.payload,evidence:p.evidence})===p.token;
+}
+
+function batch(values) {
+  if(!Array.isArray(values) || values.length>10000 ||
+    [...values].some(v=>typeof v!=='string' || !v || v.length>250 || v.includes('\0')))
+    throw Error('Invalid batch');
+  return [...values];
 }
 
 class ReviewQueue {
-  #db; #desk; #read; #allow; #clock;
-  constructor(filename,{desk,read,allow,clock=Date.now}) {
+  #db; #desk; #read; #allow; #clock; #isCurrent;
+  constructor(filename,{desk,read,allow,clock=Date.now,isCurrent}) {
     this.#desk=desk;
     this.#read=read;
     this.#clock=clock;
+    this.#isCurrent=isCurrent;
     this.#allow=allow;
     this.#db=new DatabaseSync(filename,{timeout:5000});
     this.#db.exec(`
+      PRAGMA foreign_keys=ON;
       CREATE TABLE IF NOT EXISTS actions(
         key TEXT PRIMARY KEY, proposal TEXT NOT NULL, state TEXT NOT NULL,
         proposer TEXT NOT NULL, manager TEXT, receipt TEXT,
@@ -35,6 +56,15 @@ class ReviewQueue {
       CREATE TABLE IF NOT EXISTS events(
         seq INTEGER PRIMARY KEY, at TEXT NOT NULL, actor TEXT NOT NULL,
         event TEXT NOT NULL, key TEXT NOT NULL, detail TEXT NOT NULL
+      ) STRICT;
+      CREATE INDEX IF NOT EXISTS events_action ON events(key,event);
+      CREATE TABLE IF NOT EXISTS reviews(
+        key TEXT PRIMARY KEY REFERENCES actions(key), actor TEXT NOT NULL,
+        token TEXT NOT NULL, approved INTEGER NOT NULL CHECK(approved IN (0,1))
+      ) STRICT;
+      CREATE TABLE IF NOT EXISTS outcomes(
+        key TEXT PRIMARY KEY REFERENCES actions(key), actor TEXT NOT NULL,
+        source_ref TEXT NOT NULL UNIQUE, proof TEXT NOT NULL
       ) STRICT;
     `);
   }
@@ -52,7 +82,15 @@ class ReviewQueue {
       .run(new Date(this.#clock()).toISOString(),actor,event,key,detail);
   }
   #permission(actor,role) {
-    if(this.#allow(actor,role,'demo')!==true) throw Error('Permission denied for '+role);
+    if(typeof actor!=='string' || !actor.trim() || this.#allow(actor,role,'demo')!==true)
+      throw Error('Permission denied for '+role);
+  }
+  // Bind versioned decisions to the local source head. Synchronous and
+  // fail-closed. This is a local guard, not a provider-side write condition.
+  #requireCurrent(version) {
+    if(version===undefined) return; // original unversioned rehearsal
+    if(typeof version!=='string' || !version || typeof this.#isCurrent!=='function' ||
+        this.#isCurrent(version)!==true) throw Error('Snapshot unavailable or superseded');
   }
   #row(key) {
     const r=this.#db.prepare('SELECT * FROM actions WHERE key=?').get(key);
@@ -71,92 +109,204 @@ class ReviewQueue {
     return Number.isSafeInteger(now) && now>=Date.parse(p.evidence.context.pin.captured_at)
       && now<p.evidence.case.cutoff;
   }
+  #approved(row) {
+    const review=this.#db.prepare('SELECT * FROM reviews WHERE key=?').get(row.key);
+    return review?.approved===1 && review.actor===row.manager && review.actor!==row.proposer &&
+      review.token===row.proposal.token && intact(row.key,row.proposal);
+  }
+
   async propose(actor,customer) {
+    return (await this.proposeBatch(actor,[customer]))[0];
+  }
+  // One read. Commit every proposed row and its event together, or none.
+  async proposeBatch(actor,customers,expectedFingerprint) {
     this.#permission(actor,'propose');
-    const p=proposal(await this.#read(),customer);
+    const ids=batch(customers);
+    if(!ids.length) return [];
+    const view=await this.#read();
+    if(expectedFingerprint!==undefined && expectedFingerprint!==view.fingerprint)
+      throw Error('Stale decision fingerprint');
+    const lookup=proposals(view);
     return this.#transaction(()=>{
       this.#permission(actor,'propose');
-      if(!this.#validWindow(p)) throw Error('Review window closed');
-      const added=this.#db.prepare("INSERT INTO actions(key,proposal,state,proposer) VALUES(?,?,'PROPOSED',?) ON CONFLICT(key) DO NOTHING")
-        .run(p.key,JSON.stringify(p),actor).changes;
-      if(added) this.#event(actor,'PROPOSED',p.key,
-        'Review '+p.payload.orderIds.join(', ')+' with '+p.payload.owner+'. No change sent.');
-      else if(this.#row(p.key).proposal.token!==p.token) throw Error('Changed intent needs reconciliation');
-      return this.#row(p.key);
+      this.#requireCurrent(view.version);
+      const insert=this.#db.prepare(`INSERT INTO actions(key,proposal,state,proposer)
+        VALUES(?,?,'PROPOSED',?) ON CONFLICT(key) DO NOTHING`);
+      return ids.map(customer=>{
+        const p=lookup(customer);
+        if(!p) throw Error('No eligible action');
+        if(!this.#validWindow(p)) throw Error('Review window closed');
+        const added=insert.run(p.key,JSON.stringify(p),actor).changes;
+        const row=this.#row(p.key);
+        if(added) this.#event(actor,'PROPOSED',p.key,
+          'Review '+p.payload.orderIds.join(', ')+' with '+p.payload.owner+'. No change sent.');
+        else if(!isDeepStrictEqual(row.proposal,p)) throw Error('Changed intent needs reconciliation');
+        return row;
+      });
     });
   }
   review(actor,key,token,approve) {
-    this.#permission(actor,'approve');
     return this.#transaction(()=>{
-      const {proposal:p,proposer}=this.#row(key);
+      this.#permission(actor,'approve');
+      const {proposal:p,proposer,state}=this.#row(key);
       if(actor===proposer) throw Error('Separate approver required');
-      if(p.token!==token || typeof approve!=='boolean') throw Error('Review must match exact proposal');
+      if(!intact(key,p) || p.token!==token || typeof approve!=='boolean')
+        throw Error('Review must match exact proposal');
+      const previous=this.#db.prepare('SELECT * FROM reviews WHERE key=?').get(key);
+      if(previous) {
+        if(previous.actor===actor && previous.token===token && previous.approved===Number(approve)) return state;
+        throw Error('Conflicting review');
+      }
       if(approve && !this.#validWindow(p)) throw Error('Review window closed');
+      if(approve) this.#requireCurrent(p.evidence.snapshotVersion);
+      this.#db.prepare('INSERT INTO reviews(key,actor,token,approved) VALUES(?,?,?,?)')
+        .run(key,actor,token,Number(approve));
       return this.#transition(key,'PROPOSED',approve?'QUEUED':'BLOCKED',actor,
         approve?'Approved this evidence and exact task. Waiting for dispatch.':'Manager declined.',{manager:actor});
     });
   }
-  async dispatch(actor,key) {
-    this.#permission(actor,'dispatch');
-    const {state,proposal:p,manager}=this.#row(key);
-    if(state!=='QUEUED') return state; // Never re-send pending or verified work.
-    const checkBeforeRead=(failed=false)=>this.#transaction(()=>{
-      const current=this.#row(key);
-      if(current.state!=='QUEUED') return current.state;
-      if(!this.#validWindow(p) || this.#allow(manager,'approve','demo')!==true)
-        return this.#transition(key,'QUEUED','BLOCKED',actor,'Approval expired or revoked.');
-      if(failed) this.#event(actor,'DEFERRED',key,'Source recheck failed. No write attempted.');
-      return 'QUEUED';
-    });
-    const status=checkBeforeRead();
-    if(status!=='QUEUED') return status;
-    let fresh;
-    try { fresh=await this.#read(); }
-    catch(error) {
-      const afterFailure=checkBeforeRead(true);
-      if(afterFailure!=='QUEUED') return afterFailure;
-      throw error;
-    }
-    const claim=this.#transaction(()=>{
-      const current=this.#row(key);
-      if(current.state!=='QUEUED') return false;
+
+  // Old queued records without an independent review token fail closed.
+  #ready(row,actor) {
+    if(row.state!=='QUEUED') return false;
+    if(this.#approved(row) && this.#validWindow(row.proposal) &&
+       this.#allow(row.manager,'approve','demo')===true) return true;
+    this.#transition(row.key,'QUEUED','BLOCKED',actor,'Approval expired, unbound or revoked.');
+    return false;
+  }
+  #pending(actor,keys,failed=false) {
+    return this.#transaction(()=>{
       this.#permission(actor,'dispatch');
-      const eligible=fresh.forecast.cases.some(c=>c.eligible && c.customer===p.payload.customer);
-      if(!this.#validWindow(p) || this.#allow(manager,'approve','demo')!==true ||
-         !eligible || !isDeepStrictEqual(p,proposal(fresh,p.payload.customer))) {
+      return keys.filter(key=>{
+        if(!this.#ready(this.#row(key),actor)) return false;
+        if(failed) this.#event(actor,'DEFERRED',key,'Source recheck failed. No write attempted.');
+        return true;
+      });
+    });
+  }
+  #claim(actor,key,lookup,version) {
+    return this.#transaction(()=>{
+      this.#permission(actor,'dispatch');
+      const row=this.#row(key);
+      if(!this.#ready(row,actor)) return null;
+      // An earlier POST in this batch may have awaited a slow destination.
+      // Leave unsent work queued if another reader advanced the source head.
+      this.#requireCurrent(version);
+      const p=row.proposal;
+      if(!isDeepStrictEqual(p,lookup(p.payload.customer))) {
         this.#transition(key,'QUEUED','BLOCKED',actor,'Authority, evidence, policy or deadline changed.');
-        return false;
+        return null;
       }
       this.#transition(key,'QUEUED','DISPATCHING',actor,'Rechecked both feeds, decision, manager and time window.');
-      return true;
+      return p.payload;
     });
-    if(!claim) return this.#row(key).state;
-    // The local desk commits separately. A crash here may leave DISPATCHING.
-    // Every ambiguous result needs lookup, never a second create on a timer.
-    try { this.#desk.create(key,p.payload); }
-    catch {
-      return this.#transaction(()=>this.#transition(key,'DISPATCHING','UNKNOWN',actor,
-        'No reliable acknowledgment. Hold for readback without resending.'));
+  }
+  async dispatch(actor,key) {
+    return (await this.dispatchBatch(actor,[key]))[0];
+  }
+  // One fresh source read per batch. Each write has its own short claim
+  // transaction. No DB lock is held while talking to the external desk.
+  async dispatchBatch(actor,keys) {
+    const ids=batch(keys);
+    const states=()=>ids.map(key=>this.#row(key).state);
+    const pending=this.#pending(actor,[...new Set(ids)]);
+    if(!pending.length) return states();
+    let lookup,version;
+    try {
+      const fresh=await this.#read();
+      version=fresh.version;
+      lookup=proposals(fresh);
     }
-    this.#transaction(()=>this.#event(actor,'ACKNOWLEDGED',key,'Desk returned a response. Verification pending.'));
-    return this.#row(key).state;
+    catch(error) {
+      if(this.#pending(actor,pending,true).length) throw error;
+      return states();
+    }
+    for(const key of pending) {
+      const payload=this.#claim(actor,key,lookup,version);
+      if(!payload) continue;
+      // A crash here may leave DISPATCHING. Both this and UNKNOWN require
+      // readback. Another batch must never issue a second create.
+      try { await this.#desk.create(key,payload); }
+      catch {
+        this.#transaction(()=>{
+          if(this.#row(key).state==='DISPATCHING')
+            this.#transition(key,'DISPATCHING','UNKNOWN',actor,'No reliable acknowledgment. Hold for readback without resending.');
+        });
+        continue;
+      }
+      this.#transaction(()=>{
+        if(this.#row(key).state==='DISPATCHING')
+          this.#event(actor,'ACKNOWLEDGED',key,'Desk returned a response. Verification pending.');
+      });
+    }
+    return states();
   }
   reconcile(actor,key) {
     this.#permission(actor,'verify');
-    const {state,proposal:p}=this.#row(key);
+    const {state}=this.#row(key);
     if(!['DISPATCHING','UNKNOWN'].includes(state)) return state;
     let record;
     try { record=this.#desk.lookup(key); } catch { record=null; }
+    if(typeof record?.then==='function') {
+      Promise.resolve(record).catch(()=>{});
+      throw Error('Use reconcileAsync with asynchronous desks');
+    }
+    return this.#verify(actor,key,state,record);
+  }
+  async reconcileAsync(actor,key) {
+    this.#permission(actor,'verify');
+    const {state}=this.#row(key);
+    if(!['DISPATCHING','UNKNOWN'].includes(state)) return state;
+    let record;
+    try { record=await this.#desk.lookup(key); } catch { record=null; }
+    return this.#verify(actor,key,state,record);
+  }
+  #verify(actor,key,state,record) {
     return this.#transaction(()=>{
+      this.#permission(actor,'verify');
       const current=this.#row(key);
       if(current.state!==state) return current.state;
-      if(record && record.key===key && typeof record.id==='string' && record.id &&
-          isDeepStrictEqual(record.payload,p.payload)) {
+      if(this.#approved(current) && record && record.key===key && typeof record.id==='string' &&
+          record.id.trim() && isDeepStrictEqual(record.payload,current.proposal.payload)) {
         return this.#transition(key,state,'VERIFIED',actor,
           'Read back '+record.id+'. Owner and order details match. Delivery remains unconfirmed.',
           {receipt:record.id});
       }
       return this.#transition(key,state,'UNKNOWN',actor,'Missing or conflicting receipt. Escalate for human review.');
+    });
+  }
+
+  // An authorized operator attests one final, all-orders outcome. This is
+  // distinct from ticket readback. Partial or disputed results need a person.
+  // proof = {tenant,customer,receipt,orderIds,result:'completed'|'cancelled',
+  //          reference:<unique source event ID>,occurredAt:<UTC ISO time>}
+  recordOutcome(actor,key,proof) {
+    return this.#transaction(()=>{
+      this.#permission(actor,'outcome');
+      const row=this.#row(key);
+      if(row.state!=='VERIFIED' || !this.#approved(row)) throw Error('Verified ticket required');
+      const {tenant,customer,orderIds}=row.proposal.payload;
+      const {result,reference,occurredAt}=proof||{};
+      const expected={tenant,customer,receipt:row.receipt,orderIds,result,reference,occurredAt};
+      if(!isDeepStrictEqual(proof,expected) || !['completed','cancelled'].includes(result) ||
+         typeof reference!=='string' || !/^[A-Za-z0-9][A-Za-z0-9_.:/-]{0,159}$/.test(reference) ||
+         reference===row.receipt || reference===key)
+        throw Error('Expected exact order scope, receipt, result and independent reference');
+      const dispatch=this.#db.prepare("SELECT at FROM events WHERE key=? AND event='DISPATCHING'").get(key);
+      const when=Date.parse(occurredAt), now=this.#clock();
+      if(!dispatch || !Number.isFinite(when) || new Date(when).toISOString()!==occurredAt ||
+         !Number.isSafeInteger(now) || when<Date.parse(dispatch.at) || when>now)
+        throw Error('Outcome time outside dispatch and observation window');
+      const prior=this.#db.prepare('SELECT * FROM outcomes WHERE key=? OR source_ref=?').get(key,reference);
+      if(prior) {
+        if(prior.key===key && isDeepStrictEqual(JSON.parse(prior.proof),proof))
+          return {key,actor:prior.actor,...expected};
+        throw Error('Conflicting outcome or reused reference');
+      }
+      this.#db.prepare('INSERT INTO outcomes(key,actor,source_ref,proof) VALUES(?,?,?,?)')
+        .run(key,actor,reference,JSON.stringify(expected));
+      this.#event(actor,'OUTCOME',key,'Operator recorded '+result+' for '+orderIds.join(', ')+'. Source '+reference+'.');
+      return {key,actor,...expected};
     });
   }
   snapshot(){
@@ -165,7 +315,10 @@ class ReviewQueue {
         const {payload}=JSON.parse(r.proposal);
         return {key:r.key,customer:payload.customer,owner:payload.owner,state:r.state,receipt:r.receipt};
       }),
-      events:this.#db.prepare('SELECT * FROM events ORDER BY seq').all().map(r=>({...r}))
+      events:this.#db.prepare('SELECT * FROM events ORDER BY seq').all().map(r=>({...r})),
+      outcomes:this.#db.prepare('SELECT * FROM outcomes ORDER BY rowid').all().map(r=>({
+        key:r.key,actor:r.actor,...JSON.parse(r.proof)
+      }))
     }));
   }
 }

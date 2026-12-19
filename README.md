@@ -2,6 +2,18 @@
 
 A forward deployed engineering project for investigating delays, identifying affected customers and verifying internal tasks. The examples are fictional. No live accounts, messages, refunds or dispatches are connected.
 
+## Run the persistent batch pilot
+
+On Node 24, choose a fresh output path, then open `runs/pilot/report.html`. This demonstration deliberately stops a separate local ticket server after its first database commit and verifies delivery after restart. The default clock, data, model responses and approvals are synthetic.
+
+```sh
+mkdir -p runs
+node lab/pilot.cjs runs/pilot 10000
+node --test
+```
+
+[Measured results and limits](docs/PILOT-V2.md) · [PostgreSQL bridge](postgres/README.md) · [Worker permissions](docs/AGENT-POLICY.md) · [Set up Hermes, Claude Code and Codex](team/README.md)
+
 ## Reproduce a decision
 
 Use Node.js 24. No dependencies or API keys. Open [the HTML demo](demo/RKV-Ontology.html) locally for the five generated profiles. The file-based pipeline below uses its own nine-row fixture and shares the same scoring engine.
@@ -32,6 +44,17 @@ The rehearsal permits one automatic internal review task if the whole batch cost
 **Scope.** The CLI flag is a teaching aid. It does not prove identity. The demonstration trusts its local operator and assumes stable source files during each invocation. Direct use of the older standalone ledger skips the new preview checks. Use execute.cjs for the full workflow. Ledger schema v2 requires a fresh demo file. No monetary or customer action is taken.
 
 [Build phases and review process](ROADMAP.md) · [Pilot and demo](docs/PILOT.md) · [Test evidence](docs/REVIEW.md)
+
+## Read from two systems instead of files
+
+Two fictional systems, an order system and a support system, serve the same example over HTTP on this computer. A reader checks both and saves a verified pair that the commands above accept. A feed that is incomplete, altered, stale or down blocks the proposal, and approval reads both systems again before writing.
+
+```sh
+node integrations/feeds/demo.cjs all
+node integrations/feeds/demo.cjs approval
+```
+
+See [the mock systems](mock-feeds/README.md) and [the reader and its checks](integrations/feeds/README.md).
 
 ## Learn with the missing-order example
 

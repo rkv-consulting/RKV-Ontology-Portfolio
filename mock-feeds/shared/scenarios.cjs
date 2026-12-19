@@ -7,7 +7,7 @@
 //                            {fromPage, snapshot_id, batch_id, items}.
 //   plan.dropFinalPage       the page before the last one claims to be the end
 //   plan.repeatCursorAtPage  that page hands back its own cursor as "next"
-//   plan.fault               {page, kind: 'timeout' | 'unavailable', times}
+//   plan.fault               {page, kind: 'timeout' | 'unavailable' | 'rate_limited', times}
 //
 // Records are chosen by position so recipes also work on synthetic data. On
 // the incident fixture position 4 in the order feed is K5.
@@ -15,6 +15,11 @@
 const HOUR_MS = 3600000;
 const at = (items, index) => items[Math.min(index, items.length - 1)];
 const shift = (timestamp, hours) => new Date(Date.parse(timestamp) + hours * HOUR_MS).toISOString();
+
+function setFault(plan, fault) {
+  if (plan.fault) throw Error('Combine at most one of timeout, temporary_failure and rate_limited');
+  plan.fault = fault;
+}
 
 function flip(record) {
   if ('ticket_status' in record) record.ticket_status = record.ticket_status === 'open' ? 'none' : 'open';
@@ -63,7 +68,7 @@ const scenarios = {
   },
   misassigned_customer: {
     summary: 'An order points to a real but wrong customer (K3 moves from C9 to C7).',
-    detect: 'Not detectable from the manifest. IDs and counts all match. Needs a second source or a content checksum.',
+    detect: 'IDs and counts all match. Only manifest.content_sha256 reveals it: the fingerprint of the received records differs.',
     feeds: ['orders'],
     apply({versions: [v]}) {
       const target = at(v.items, 2);
@@ -106,12 +111,17 @@ const scenarios = {
   timeout: {
     summary: 'The request for page 2 gets no answer. By default only the first attempt hangs.',
     detect: 'Set a client timeout. Retry the same cursor. Use --fail-times always for a permanent hang.',
-    apply(plan, {failTimes}) { plan.fault = {page: 1, kind: 'timeout', times: failTimes ?? 1}; }
+    apply(plan, {failTimes}) { setFault(plan, {page: 1, kind: 'timeout', times: failTimes ?? 1}); }
   },
   temporary_failure: {
     summary: 'The request for page 2 returns 503 with Retry-After. By default the first two attempts fail.',
     detect: 'Retry the same cursor a limited number of times. Never treat a 503 as an empty page.',
-    apply(plan, {failTimes}) { plan.fault = {page: 1, kind: 'unavailable', times: failTimes ?? 2}; }
+    apply(plan, {failTimes}) { setFault(plan, {page: 1, kind: 'unavailable', times: failTimes ?? 2}); }
+  },
+  rate_limited: {
+    summary: 'The request for page 2 returns 429 with Retry-After. By default the first two attempts are refused.',
+    detect: 'Wait for the Retry-After period, then retry the same cursor a limited number of times.',
+    apply(plan, {failTimes}) { setFault(plan, {page: 1, kind: 'rate_limited', times: failTimes ?? 2}); }
   }
 };
 
@@ -126,4 +136,12 @@ function getScenario(name, feed) {
   return scenario;
 }
 
-module.exports = {scenarios, getScenario};
+// Several failures can be combined with commas: "missing_record,timeout".
+function getScenarios(names, feed) {
+  if (typeof names !== 'string' || !names) throw Error('scenario must be a name such as none or missing_record');
+  const list = names.split(',');
+  if (new Set(list).size !== list.length) throw Error('Scenario listed twice in "' + names + '"');
+  return list.map(name => getScenario(name, feed));
+}
+
+module.exports = {scenarios, getScenario, getScenarios};

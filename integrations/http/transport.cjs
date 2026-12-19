@@ -41,7 +41,9 @@ function retryDelay(value, fallback) {
   return Math.max(0, date - Date.now());
 }
 
-async function withReadBudget({timeout = 1500, budgetMs = 15000, maxBytes = 1048576}, callback) {
+async function withReadBudget({timeout = 1500, budgetMs = 15000, maxBytes = 1048576, token}, callback) {
+  if (token !== undefined && (typeof token !== 'string' || !/^[!-~]{8,200}$/.test(token)))
+    throw Error('Invalid mock feed token');
   for (const [name, value] of Object.entries({timeout, budgetMs, maxBytes})) {
     if (!Number.isSafeInteger(value) || value < 1 || value > 2147483647)
       throw RangeError('Invalid ' + name);
@@ -66,7 +68,8 @@ async function withReadBudget({timeout = 1500, budgetMs = 15000, maxBytes = 1048
       const signal = AbortSignal.any([scope.signal, deadline]);
       let reason, retryAfter = null;
       try {
-        const response = await fetch(url, {signal, redirect: 'manual'});
+        const response = await fetch(url, {signal, redirect:'manual',
+          headers: token ? {authorization:'Bearer '+token} : {}});
         if (response.status === 200) {
           const result = await readJson(response, maxBytes);
           assertActive();
@@ -74,7 +77,7 @@ async function withReadBudget({timeout = 1500, budgetMs = 15000, maxBytes = 1048
         }
         await response.body?.cancel();
         reason = 'HTTP ' + response.status;
-        if (![429, 503].includes(response.status)) throw Error(reason);
+        if (![429, 502, 503, 504].includes(response.status)) throw Error(reason);
         retryAfter = response.headers.get('retry-after');
       } catch (error) {
         assertActive();

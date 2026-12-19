@@ -185,6 +185,30 @@ test('temporary_failure: two 503 responses with Retry-After, then success', asyn
   assert.equal((await walk(never, 'orders')).items.length, 9);
 });
 
+test('rate_limited: two 429 responses with Retry-After, then success', async t => {
+  const url = await start(t, 'support', {scenario: 'rate_limited'});
+  const pageTwo = url + '/accounts?cursor=' + (await get(url + '/accounts')).body.next_cursor;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const {status, headers, body} = await get(pageTwo);
+    assert.deepEqual([status, headers.get('retry-after'), body.error.code], [429, '1', 'rate_limited']);
+  }
+  assert.deepEqual(accountIds((await get(pageTwo)).body.items), ['C9', 'C7']);
+});
+
+test('scenarios combine with commas, with at most one transport fault', async t => {
+  const url = await start(t, 'orders', {scenario: 'missing_record,duplicate_record,repeated_cursor'});
+  const first = (await get(url + '/commitments')).body;
+  const second = (await get(url + '/commitments?cursor=' + first.next_cursor)).body;
+  assert.equal(second.next_cursor, first.next_cursor);
+  const plain = await walk(await start(t, 'orders', {scenario: 'missing_record,duplicate_record'}), 'orders');
+  assert.deepEqual(orderIds(plain.items), ['K1', 'K2', 'K3', 'K4', 'K4', 'K6', 'K7', 'K8', 'K9']);
+  const orders = require('../orders/server.cjs');
+  assert.throws(() => orders.create({scenario: 'timeout,rate_limited'}), /at most one of timeout/);
+  assert.throws(() => orders.create({scenario: 'stale,stale'}), /listed twice/);
+  assert.throws(() => orders.create({scenario: 'stale,'}), /Unknown scenario ""/);
+  assert.throws(() => orders.create({scenario: 'missing_record,wrong_organization'}), /only applies to the support feed/);
+});
+
 test('every scenario is documented and applies to at least one feed', () => {
   for (const [name, scenario] of Object.entries(scenarios)) {
     assert.match(name, /^[a-z_]+$/);
