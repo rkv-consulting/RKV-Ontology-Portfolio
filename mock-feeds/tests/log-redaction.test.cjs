@@ -12,10 +12,11 @@ for (const [feed, path] of [['orders','/commitments'], ['support','/accounts']])
     const {url} = await server.listen();
     const headers = {authorization:'Bearer '+token};
     for (const [suffix, status, route] of [
-      ['/manifest?marker=INERT-DENIED',401,'manifest'],
+      ['/manifest?marker=INERT-DENIED',401,'/manifest'],
       ['/INERT-PATH',404,'unknown'],
       [path+'?cursor=INERT-CURSOR',400,'page'],
-      ['/version?INERT-PARAM=1',400,'version'],
+      ['/version?INERT-PARAM=1',400,'/version'],
+      ['/version',200,'/version'],
       [path+'?limit=1',200,'page']
     ]) {
       const response = await fetch(url+suffix, status === 401 ? {} : {headers});
@@ -24,7 +25,7 @@ for (const [feed, path] of [['orders','/commitments'], ['support','/accounts']])
       assert.doesNotMatch(lines.at(-1),/INERT/);
       assert.equal(lines.at(-1),'GET '+route+' -> '+status);
     }
-    assert.equal(lines.length,5);
+    assert.equal(lines.length,6);
   });
   test(feed+' simulated timeout omits raw URL', async t => {
     const lines = [];

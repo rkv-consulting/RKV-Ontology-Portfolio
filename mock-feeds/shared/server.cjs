@@ -44,7 +44,7 @@ function createFeedServer(options) {
       const url = new URL(req.url, 'http://localhost');
 
       if (url.pathname === feed.path) route = 'page';
-      else if (['/health','/manifest','/version'].includes(url.pathname)) route = url.pathname.slice(1);
+      else if (['/health','/manifest','/version'].includes(url.pathname)) route = url.pathname;
 
       if (url.pathname === '/health') {
         allowParams(url, []);
