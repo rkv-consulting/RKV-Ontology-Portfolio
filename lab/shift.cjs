@@ -21,8 +21,9 @@ function evidence(input,principal) {
   return {tenant:input.tenant,groups};
 }
 const esc=value=>String(value).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;');
-function render(input,principal,instant,zone='UTC') {
-  const data=evidence(input,principal);
+// Shared page design. href is the download link: render() embeds the scoped
+// evidence as a data URI; the session handler links to /shift.json instead.
+function page(data,instant,zone,href) {
   const stamp=new Intl.DateTimeFormat('en-US',{timeZone:zone,dateStyle:'medium',timeStyle:'long'}).format(instant);
   const sections=data.groups.map(({name,items,role,handoff})=>{
     const rows=items.map(({decision,reason,...details})=>{
@@ -46,7 +47,11 @@ summary b{min-width:100px}strong{font:600 14px monospace;color:#8d371e;margin-le
 a{color:#075e59}footer{padding:24px 0}</style>
 <header><b>RKV / Synthetic operations</b><span>${esc(stamp)}</span></header>
 <h1>Shift review</h1><p>Read-only forecasts for ${esc(data.tenant)}. Open a row to inspect evidence and handoff instructions.</p>
-<main>${sections}</main><footer><a download="shift.json" href="data:application/json;charset=utf-8,${encodeURIComponent(JSON.stringify(data))}">Download scoped evidence</a></footer></html>`;
+<main>${sections}</main><footer><a download="shift.json" href="${esc(href)}">Download scoped evidence</a></footer></html>`;
+}
+function render(input,principal,instant,zone='UTC') {
+  const data=evidence(input,principal);
+  return page(data,instant,zone,'data:application/json;charset=utf-8,'+encodeURIComponent(JSON.stringify(data)));
 }
 function sample(){
   const tenant='demo-north';
@@ -60,4 +65,7 @@ if(require.main===module) {
   const input=sample();
   console.log(render(input,{active:true,tenant:input.tenant,role:'supervisor'},Date.parse('2026-12-18T14:00:00Z'),'America/New_York'));
 }
-module.exports={evidence,render,sample};
+function renderSession(input,principal,instant,zone='UTC') {
+  return page(evidence(input,principal),instant,zone,'/shift.json');
+}
+module.exports={evidence,render,renderSession,sample};
