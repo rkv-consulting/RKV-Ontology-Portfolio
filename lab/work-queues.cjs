@@ -34,6 +34,7 @@
  */
 
 const MAX_RECORDS = 500;
+const MAX_PAGES = 200;
 const TENANT_RE = /^demo-[a-z0-9][a-z0-9-]{0,30}$/;
 const ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$/;
 const SECTION_LISTS = Object.freeze({
@@ -96,14 +97,14 @@ function readList(input, section, key) {
 }
 
 // Splits a list into the requested tenant's records and counts everything else.
-function scopeList(list, tenant, excluded) {
+function scopeList(list, tenant, excluded, limit) {
   const mine = [];
   for (const record of list) {
     const t = get(record, 'tenant');
     if (typeof t !== 'string' || !TENANT_RE.test(t)) excluded.unscoped += 1;
     else if (t !== tenant) excluded.crossTenant += 1;
     else mine.push(record);
-    if (mine.length + excluded.unscoped > MAX_RECORDS) throw new RangeError('Scoped record limit exceeded');
+    if (mine.length + excluded.unscoped > limit) throw new RangeError('Scoped record limit exceeded');
   }
   return mine;
 }
@@ -394,7 +395,32 @@ function manufacturingQueue(lots, inventory, reservations) {
 
 function buildQueues(input) {
   const tenant = validateTop(input);
-  // Read every list first so any shape error throws before work begins.
+  return evaluateQueues(tenant, input, MAX_RECORDS);
+}
+
+// Synthetic batch only. Pages append records in input order, and definitions
+// are supplied once. Validate the entire batch before evaluating shared state.
+function buildPagedQueues(pages) {
+  if (!Array.isArray(pages) || pages.length === 0 || pages.length > MAX_PAGES) {
+    throw new RangeError('Expected 1 to 200 synthetic pages');
+  }
+  const tenant = validateTop(pages[0]);
+  const combined = {};
+  for (const page of pages) {
+    if (validateTop(page) !== tenant) throw new RangeError('Pages must use the same tenant');
+    for (const [section, keys] of Object.entries(SECTION_LISTS)) {
+      const merged = combined[section] ??= {};
+      for (const key of keys) {
+        const list = readList(page, section, key);
+        if (list.length > MAX_RECORDS) throw new RangeError('Page record limit exceeded');
+        (merged[key] ??= []).push(...list);
+      }
+    }
+  }
+  return evaluateQueues(tenant, combined, MAX_RECORDS * MAX_PAGES);
+}
+
+function evaluateQueues(tenant, input, limit) {
   const raw = {
     orders: readList(input, 'commerce', 'orders'),
     slots: readList(input, 'fieldService', 'slots'),
@@ -412,16 +438,16 @@ function buildQueues(input) {
   };
 
   const built = {
-    commerce: commerceQueue(scopeList(raw.orders, tenant, ex.commerce)),
+    commerce: commerceQueue(scopeList(raw.orders, tenant, ex.commerce, limit)),
     fieldService: fieldServiceQueue(
-      scopeList(raw.slots, tenant, ex.fieldService),
-      scopeList(raw.fsRequests, tenant, ex.fieldService)
+      scopeList(raw.slots, tenant, ex.fieldService, limit),
+      scopeList(raw.fsRequests, tenant, ex.fieldService, limit)
     ),
-    property: propertyQueue(scopeList(raw.propRequests, tenant, ex.property)),
+    property: propertyQueue(scopeList(raw.propRequests, tenant, ex.property, limit)),
     manufacturing: manufacturingQueue(
-      scopeList(raw.lots, tenant, ex.manufacturing),
-      scopeList(raw.inventory, tenant, ex.manufacturing),
-      scopeList(raw.reservations, tenant, ex.manufacturing)
+      scopeList(raw.lots, tenant, ex.manufacturing, limit),
+      scopeList(raw.inventory, tenant, ex.manufacturing, limit),
+      scopeList(raw.reservations, tenant, ex.manufacturing, limit)
     )
   };
 
@@ -437,4 +463,4 @@ function buildQueues(input) {
   return deepFreeze({ scope: 'demo', tenant, queues });
 }
 
-module.exports = Object.freeze({ buildQueues, MAX_RECORDS });
+module.exports = Object.freeze({ buildQueues, buildPagedQueues, MAX_RECORDS });
