@@ -23,9 +23,16 @@ The unit of work is one small change with a failing example, an implementation, 
 
 Reproduce on Node 24 with `node lab/matrix.cjs --million`. Use the default without that flag for regular CI. The persistent source reader stays capped at 10,000 records. Five simulation labels do not demonstrate five live connectors. Record count alone does not represent the complexity of an enterprise.
 
+## First scheduled pass, started manually on December 18, 2026
+
+- Parent 149098e on the draft integration branch. Separate implementation and QA worktrees were combined, tested and reviewed. Both reviewers approved the offline scope only. The new adapter assesses one named site, region and technician, preserving the owner, IANA zone and capacity in the evidence. It uses elapsed UTC hours through a repeated local hour.
+- Tests cover 1, 5 and 50 sites (20 synthetic visits per site), including reused IDs, site-specific tickets, capacity limits, malformed excluded rows, foreign tenants and wrong regions. The old desk action key does not include a site. A negative control supplied a valid capture time and demonstrated that a site proposal could previously enter the unscoped queue. The explicit guard now blocks that path and dispatch. Do not enable site writes.
+- The combined suite passed 253 tests. The default 15-case matrix ran twice per case and the separate 10,000-order recovery test again recorded 25 distinct receipts from 25 POSTs. The 1M engine benchmark above belongs to the initial pass. The site adapter validates the entire batch per site and has no cross-site capacity reservation or production identity provider.
+- Next iteration should move to step 2. Keep site writeback blocked while shared reservations, trusted mappings and authorized identity are outstanding.
+
 ## Next work in order
 
-1. Expand field-service cases to small, multi-site and multi-region operators. Model site, region, capacity, ownership, time zones, coverage and varying incident sizes. Add negative cross-tenant and wrong-site tests. Verify the expected IDs and cents by an independent method.
+1. Completed for read-only synthetic data. Expand field-service cases to small, multi-site and multi-region operators. Model site, region, capacity, ownership, time zones, coverage and varying incident sizes. Add negative cross-tenant and wrong-site tests. Verify the expected IDs and cents by an independent method.
 2. Add a distinct second operational mapping beyond commerce and visits. For each remaining sector, document business-specific definitions, hand-labeled hold cases and an independent expected decision. Avoid copying the commerce policy into another industry without evidence.
 3. Test daily operation across launches with persistent run IDs, overlap detection, interruption after dispatch, stale or revoked approvals and changed payloads. Reconcile before retry. Do not launch a second paid worker when a previous response is missing.
 4. Move active intent and claim persistence to disposable PostgreSQL tests. Prove concurrent claims, tenant and role isolation, restart, backup and restore. Protect the local reference path.

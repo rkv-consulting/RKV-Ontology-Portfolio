@@ -51,7 +51,7 @@ function mapVisits(visits, tenant, origin) {
 
 // Both clock values are UTC epoch milliseconds from the caller's test clock.
 // Never let the commerce defaults choose a technician, incident or delay.
-function assessVisits({visits, tenant, origin, resource, hours, asOf, validUntil, incident, resources}) {
+function assessVisits({visits, tenant, origin, resource, hours, asOf, validUntil, incident, resources}, site) {
   if (tenant !== 'demo') throw Error('Field-service assessment requires the demo tenant');
   if (!validId(resource)) throw Error('Explicit technician resource required');
   if (!validId(incident)) throw Error('Explicit incident ID required');
@@ -69,8 +69,13 @@ function assessVisits({visits, tenant, origin, resource, hours, asOf, validUntil
   const known = resources ? new Set(resources) : new Set(visits.map(v=>v.technicianId));
   if(!known.has(resource) || visits.some(v=>!known.has(v.technicianId)))
     throw Error('Unverified technician. Confirm the roster before reporting impact.');
-  return assess({rows, pin:{time_origin:origin}, asOf, validUntil},
-    {sector:'service', resource, incident, overrides:{hours}});
+  const pin = {time_origin:origin}, overrides = {hours};
+  // The site adapter supplies its validated scope before assess hashes the evidence.
+  if (site !== undefined) {
+    pin.site = site;
+    overrides.capacity = site.capacity;
+  }
+  return assess({rows, pin, asOf, validUntil}, {sector:'service', resource, incident, overrides});
 }
 
 module.exports = {mapVisits, assessVisits};

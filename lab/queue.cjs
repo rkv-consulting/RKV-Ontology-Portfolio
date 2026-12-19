@@ -6,6 +6,10 @@ const {isDeepStrictEqual} = require('node:util');
 const {digest} = require('../integrations/http/pair.cjs');
 
 function proposals(view) {
+  // This desk's action key lacks a site component. Keep multi-site
+  // decisions out of the write path even when the review window is live.
+  if (Object.hasOwn(view.context.pin ?? {}, 'site'))
+    throw Error('Site forecasts are read-only until the desk supports site-scoped actions');
   const {tenant,incident,owner,version}=view.context;
   if (tenant!=='demo' || version!=='review-v2') throw Error('Invalid scope');
   const byCustomer=new Map();
