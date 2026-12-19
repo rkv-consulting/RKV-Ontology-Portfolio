@@ -100,16 +100,30 @@ const claimInventory='SELECT to_jsonb(c)::text FROM rkv.dispatch_claim c ORDER B
 
 // Simulate an older restore in a separate database. The claim archive and
 // local receiver survive independently of the database being restored.
+// Parity with tests/conditional-recovery.test.cjs: synthetic $5,000 exposure,
+// accepted before the reply was lost. Wrong amount or owner fails closed.
+const exposure={tenant:'demo',kind:'internal_review',customer:'C1',incident:'i1',
+  owner:'Operations lead',orderIds:['K1'],exposureCents:500000};
+const readbacks={'receiver-amount':{exposureCents:500001},'receiver-owner':{owner:'Different owner'}};
 function olderRestore(archive,claims,expectedClaims,scenario) {
-  const {SandboxDesk}=require('../lab/destination.cjs');
+  let attempts=0;
+  class SandboxDesk extends require('../lab/destination.cjs').SandboxDesk {
+    create(...args){attempts++;return super.create(...args);}
+  }
   const receiver=join(root,scenario+'.sqlite');
   const key='A/i1/C1/desk/internal_review';
-  const payload={tenant:'demo',kind:'internal_review',customer:'C1',incident:'i1',
-    orderIds:['K1'],exposureCents:12345};
+  const payload=structuredClone(exposure);
   const desk=new SandboxDesk(receiver);
   try {
-    desk.create(key,scenario==='receiver-mismatch' ? {...payload,exposureCents:12346} : payload);
+    // The only send in each scenario. Recovery must never call create again.
+    desk.create(key,{...payload,...readbacks[scenario]});
   } finally {desk.close();}
+  const sent=()=>{
+    assert.equal(attempts,1,"receiver create attempts");
+    const view=new SandboxDesk(receiver);
+    try {return {count:view.count(),unresolved:view.lookup('A/i2/C1/desk/internal_review')};}
+    finally {view.close();}
+  };
 
   const target='before_claim';
   const restored=(q,user=admin)=>run('psql',args,{...db(user),PGDATABASE:target},q);
@@ -127,14 +141,54 @@ function olderRestore(archive,claims,expectedClaims,scenario) {
   restore(claims);
   if(scenario==='changed-claimant')
     restored("UPDATE rkv.dispatch_claim SET claimed_by='sender3' WHERE action_id='a1';");
-  function hold(reason) {
-    assert.equal(restored(`SELECT count(*) FROM pg_roles WHERE rolcanlogin
+  const fenced=()=>assert.equal(restored(`SELECT count(*) FROM pg_roles WHERE rolcanlogin
       AND pg_has_role(oid,'rkv_dispatch','USAGE') AND NOT rolsuper
       AND has_database_privilege(oid,current_database(),'CONNECT')`),'0');
+  // Read-only operator escalation from restored rows. Existing scoped grants only:
+  // a dispatch login reads claims, the verifier reads receipts and disputes, each in a
+  // READ ONLY transaction on the administrator connection while dispatch lacks CONNECT.
+  // The report carries operation references and statuses, never readbacks, external
+  // ids, amounts or owners. It is not delivered anywhere.
+  const scoped=(user,q)=>`BEGIN READ ONLY; SET LOCAL SESSION AUTHORIZATION ${user}; ${q} COMMIT;`;
+  const claimRows=`SELECT coalesce(json_agg(json_build_object('tenant',tenant,'action',action_id,
+    'operation',concat_ws('/',tenant,incident,customer_id,destination,kind)) ORDER BY action_id),'[]')
+    FROM rkv.dispatch_claim;`;
+  const checkedRows=`SELECT json_build_object(
+    'receipts',(SELECT coalesce(json_agg(action_id ORDER BY action_id),'[]') FROM rkv.receipt),
+    'disputes',(SELECT coalesce(json_agg(DISTINCT action_id ORDER BY action_id),'[]') FROM rkv.dispute));`;
+  function escalation(differences) {
+    fenced();
+    const claims=JSON.parse(restored(scoped('sender2',claimRows)));
+    const checked=JSON.parse(restored(scoped('checker',checkedRows)));
+    assert.deepEqual(claims.map(c=>c.tenant),['A','A']);
+    // The foreign tenant's dispatch scope sees none of tenant A's claims, receipts or disputes.
+    assert.deepEqual({claims:JSON.parse(restored(scoped('other_sender',claimRows))),
+      ...JSON.parse(restored(scoped('other_sender',checkedRows)))},{claims:[],receipts:[],disputes:[]});
+    // Reading cannot reserve work. A claim attempt inside the report transaction is refused.
+    const attempt=spawnSync('psql',args,{env:{...db(),PGDATABASE:target},cwd:root,
+      input:scoped('sender2',claim('a2')),encoding:'utf8',timeout:30000});
+    assert.notEqual(attempt.status,0,'claim inside read-only report');
+    assert.match(attempt.stderr,/25006/);
+    const report=claims.filter(c=>!checked.receipts.includes(c.action)||checked.disputes.includes(c.action))
+      .map(c=>({operation:c.operation,
+        status:checked.disputes.includes(c.action)?'disputed receipt'
+          :differences[c.action]?'readback differs: '+differences[c.action].join(', '):'no readback found',
+        resend:false,next:'manual review',notification:'not sent'}));
+    assert.doesNotMatch(JSON.stringify(report),/SD-|desk-|50000|Operations lead|Different owner|exposure|orderIds/);
+    fenced();
+    return report;
+  }
+  const differing=(expected,found)=>Object.keys(expected)
+    .filter(k=>!require('node:util').isDeepStrictEqual(expected[k],found?.[k]))
+    .map(k=>({exposureCents:'amount',owner:'owner'})[k]??'other');
+  function hold(reason,report) {
+    fenced();
     assert.equal(restored('SELECT count(*) FROM rkv.receipt;'),'0');
     assert.equal(restored('SELECT count(*) FROM rkv.outcome;'),'0');
+    assert.equal(restored('SELECT count(*) FROM rkv.trusted_outcome;'),'0');
+    assert.deepEqual(sent(),{count:1,unresolved:null});
     sql('DROP DATABASE before_claim;');
-    return {scenario,reason};
+    return report ? {scenario,reason,escalation:report} : {scenario,reason};
   }
   if(restored(claimInventory)!==expectedClaims) return hold('claim mismatch');
   const operation=`SELECT concat_ws('/',tenant,incident,customer_id,destination,kind)
@@ -145,9 +199,21 @@ function olderRestore(archive,claims,expectedClaims,scenario) {
     const unresolved=restored(operation+"'a2'");
     assert.equal(accepted,key);
     assert.equal(unresolved,'A/i2/C1/desk/internal_review');
+    // Resolve the approved intent and its exact version of the commitment.
+    const approved=JSON.parse(restored(`SELECT json_build_object(
+      'tenant','demo','kind',i.kind,'customer',i.customer_id,'incident',i.incident,
+      'owner',i.evidence->>'owner','orderIds',i.evidence->'orders','exposureCents',c.amount_usd_cents)
+      FROM rkv.dispatch_claim d JOIN rkv.intent i USING(tenant,action_id)
+      JOIN rkv.approval a USING(tenant,action_id,digest,proposer)
+      JOIN rkv.commitment c ON c.tenant=i.tenant AND c.version=i.version
+        AND c.customer_id=i.customer_id AND c.order_id=(i.evidence->'orders'->>0)
+      WHERE d.tenant='A' AND d.action_id='a1' AND jsonb_array_length(i.evidence->'orders')=1;`));
+    assert.deepEqual(approved,exposure,'restored approval must match the synthetic scenario');
     const found=readback.lookup(accepted);
-    if(!require('node:util').isDeepStrictEqual(found,{id:'SD-1',key,payload}))
-      return hold('receiver mismatch');
+    if(!require('node:util').isDeepStrictEqual(found,{id:'SD-1',key,payload:approved})) {
+      assert.equal(readback.lookup(unresolved),null);
+      return hold('receiver mismatch',escalation({a1:differing(approved,found?.payload)}));
+    }
     assert.equal(readback.lookup(unresolved),null);
     assert.equal(readback.count(),1);
     // Synthetic receipt only. The unmatched claim stays reserved for review.
@@ -160,10 +226,23 @@ function olderRestore(archive,claims,expectedClaims,scenario) {
   assert.equal(matched,1);
   assert.equal(restored('SELECT action_id,external_id FROM rkv.receipt;'),'a1|SD-1');
   assert.equal(restored('SELECT count(*) FROM rkv.trusted_outcome;'),'0');
+  // Exact match a1 leaves the report. Unresolved a2 stays for manual review.
+  const report=escalation({});
+  // In the disposable restore only, collide with the existing receipt before dispatch reconnects.
+  restored("BEGIN; SET LOCAL SESSION AUTHORIZATION checker; "+receipt('a2').replace('desk-a2','SD-1')+" COMMIT;");
+  const disputed=escalation({});
+  assert.deepEqual(disputed,['i1','i2'].map(i=>({operation:'A/'+i+'/C1/desk/internal_review',
+    status:'disputed receipt',resend:false,next:'manual review',notification:'not sent'})));
+  assert.equal(restored('SELECT count(*) FROM rkv.trusted_outcome;'),'0');
+  checks.push('Fenced restore escalates both disputed actions despite retained receipt');
   sql('GRANT CONNECT ON DATABASE before_claim TO sender2;');
   assert.equal(restored(claim('a1')+claim('a2'),'sender2'),'f\nf');
+  // Recovered by readback alone. The receiver still holds the single original ticket.
+  const after=sent();
+  assert.deepEqual(after,{count:1,unresolved:null});
   sql('DROP DATABASE before_claim;');
-  return {elapsedMs:Date.now()-start,recoveredClaims,matched,held:recoveredClaims-matched};
+  return {elapsedMs:Date.now()-start,recoveredClaims,matched,held:recoveredClaims-matched,
+    exposureCents:payload.exposureCents,resent:attempts-1,escalation:report};
 }
 
 async function trial() {
@@ -181,7 +260,7 @@ async function trial() {
   const now=Date.now(), captured=new Date(now-60000).toISOString();
   const pair={asOf:now,validUntil:now+600000,pin:{tenant:'A',captured_at:captured,time_origin:captured,
     orders:{snapshot_id:'o1',batch_id:'b1'},support:{snapshot_id:'s1',batch_id:'b2'}},
-    rows:[{tenant:'A',id:'K1',customer:'C1',resource:'R1',planned:1,due:2,amount:12345,state:'open',ticket:false}]};
+    rows:[{tenant:'A',id:'K1',customer:'C1',resource:'R1',planned:1,due:2,amount:500000,state:'open',ticket:false}]};
   const publish=exportPair(pair);
   const held=client('gate','writer',"BEGIN; SELECT pg_advisory_xact_lock(hashtextextended('rkv-publish:A',0));",true);
   await waitFor('gate');
@@ -191,14 +270,14 @@ async function trial() {
   await held('COMMIT;');
   await Promise.all([a(),b()]);
   const source="SELECT count(*),sum(amount_usd_cents) FROM rkv.commitment JOIN rkv.active_snapshot USING (tenant,version);";
-  assert.equal(sql(source,'writer'),'1|12345');
+  assert.equal(sql(source,'writer'),'1|500000');
   assert.equal(sql(source,'other'),'0|');
   assert.equal(sql('SELECT count(*) FROM rkv.snapshot;','planner'),'1');
   checks.push('Two blocked publishers replay one version and a separate tenant sees zero commitments');
   const intent = (id,incident,cutoff="now()+interval '5 minutes'",revision=pair,digest="a") =>
     "INSERT INTO rkv.intent(tenant,action_id,version,customer_id,incident,destination,kind,digest,evidence,cutoff) "+
     "VALUES('A','"+id+"','"+versionFor(revision)+"','C1','"+incident+"','desk','internal_review',repeat('"+digest+"',64),"+
-    "'{\"orders\":[\"K1\"]}',"+cutoff+");";
+    "'{\"orders\":[\"K1\"],\"owner\":\"Operations lead\"}',"+cutoff+");";
   const leader=client('first','planner','BEGIN; '+intent('a1','i1'),true);
   await waitFor('first');
   const follower=client('second','planner2',intent('duplicate','i1'));
@@ -257,14 +336,28 @@ async function trial() {
   const expectedClaims=sql(claimInventory);
   const complete=join(root,'claims.dump');
   dumpClaims(complete);
-  for(const scenario of ['partial','changed-claimant','receiver-mismatch']) {
+  const escalated=(operation,status)=>({operation,status,resend:false,next:'manual review',notification:'not sent'});
+  const unresolved=escalated('A/i2/C1/desk/internal_review','no readback found');
+  for(const scenario of ['partial','changed-claimant','receiver-amount','receiver-owner']) {
     const held=olderRestore(archive,scenario==='partial'?partial:complete,expectedClaims,scenario);
-    assert.deepEqual(held,{scenario,reason:scenario==='receiver-mismatch'?'receiver mismatch':'claim mismatch'});
-    checks.push('Dispatch stayed disabled with no receipt or outcome for '+scenario);
+    const mismatch={'receiver-amount':'amount','receiver-owner':'owner'}[scenario];
+    assert.deepEqual(held,mismatch ? {scenario,reason:'receiver mismatch',escalation:[
+      escalated('A/i1/C1/desk/internal_review','readback differs: '+mismatch),unresolved]}
+      : {scenario,reason:'claim mismatch'});
+    checks.push('Dispatch stayed disabled with no receipt, outcome, credit or resend for '+scenario);
   }
+  checks.push('Read-only escalation reports amount and owner mismatches and unresolved a2 by operation, no resend, manual review');
   const recovery=olderRestore(archive,complete,expectedClaims,'healthy');
   assert.equal(recovery.recoveredClaims,2);
+  assert.equal(recovery.matched,1);
+  assert.equal(recovery.held,1);
+  assert.equal(recovery.exposureCents,500000);
+  assert.equal(recovery.resent,0);
+  // Exact match a1 leaves the report. Unresolved a2 remains.
+  assert.deepEqual(recovery.escalation,[unresolved]);
+  checks.push('Exact match leaves the escalation report. Foreign tenant scope sees no claims, receipts or disputes.');
   checks.push('Pre-claim restore fenced until both reservations recovered and receiver checked');
+  checks.push('Synthetic $5,000 exact readback recovered one receipt without resend or outcome credit');
   const staleRead='BEGIN ISOLATION LEVEL REPEATABLE READ; ';
   await client('stale_receipt','checker',staleRead+receipt('a1'))('',/42501/);
   sql(receipt('a1'),'checker');
@@ -281,7 +374,7 @@ async function trial() {
   await boot();
   assert.match(readFileSync(data+'.log','utf8'),/automatic recovery in progress|redo starts at/);
   function verify(disputed=false) {
-    assert.equal(sql(source,'writer'),'1|12345');
+    assert.equal(sql(source,'writer'),'1|500000');
     assert.equal(sql(source,'other'),'0|');
     assert.equal(sql(pending,'sender'),'');
     assert.equal(sql(pending,'sender2'),disputed?'':'a2');
