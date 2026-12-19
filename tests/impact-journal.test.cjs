@@ -205,23 +205,119 @@ for(let i=0;i<+count;i++){
 }
 j.close();`;
 
-test('concurrent processes never lose, duplicate or reorder a revision',async()=>{
+// Controlled child: one journal connection in its own process, driven one command at a time over stdin.
+// 'step' appends the worker's next row at its own (possibly stale) view of the head; a lost revision is
+// reported as 'retry' and retried after the journal caught up. 'sync' reads the head. Every reply is a line.
+const CONTROLLED=`
+const {ImpactJournal}=require(process.argv[1]);
+const [file,who]=process.argv.slice(2);
+const j=new ImpactJournal(file,5);let i=0;
+const say=s=>process.stdout.write(s+'\\n');
+say('ready '+j.revision);
+require('node:readline').createInterface({input:process.stdin}).on('line',cmd=>{
+  if(cmd==='sync'){say('at '+(j.snapshot(),j.revision));return}
+  if(cmd==='quit'){j.close();process.stdout.write('bye\\n',()=>process.exit(0));return}
+  if(cmd!=='step')throw new Error('unknown command '+cmd);
+  const row={tenant:'demo',id:who+'_'+i,customer:'C'+who,resource:'R1',planned:10,due:12,amount:1000+i,state:'open',ticket:false};
+  for(let attempt=0;;attempt++){
+    if(attempt===3)throw new Error('no progress after 3 attempts');
+    try{const r=j.apply({tenant:'demo',revision:j.revision+1,complete:true,changes:[row]});i++;say('ok '+r.revision);return}
+    catch(e){if(!/already applied|Expected revision/.test(e.message))throw e;say('retry')}
+  }
+});`;
+const DEADLINE=20000; // bound on any single reply; a stuck child fails the test instead of hanging it
+function controlled(file,who){
+  const p=spawn(process.execPath,['--no-warnings','-e',CONTROLLED,JOURNAL,file,who],{stdio:['pipe','pipe','pipe']});
+  const queue=[],waiters=[];let buf='',err='',exit=null;
+  const fail=e=>{while(waiters.length)waiters.shift().reject(e)};
+  p.stdout.on('data',d=>{buf+=d;let n;while((n=buf.indexOf('\n'))>=0){const l=buf.slice(0,n);buf=buf.slice(n+1);
+    waiters.length?waiters.shift().resolve(l):queue.push(l)}});
+  p.stderr.on('data',d=>err+=d);
+  p.on('error',fail);
+  p.stdin.on('error',fail);
+  const closed=new Promise(res=>p.on('close',(code,signal)=>{exit={code,signal};fail(new Error(who+' exited '+code+'/'+signal+': '+err));res(exit)}));
+  const line=()=>{
+    if(queue.length)return Promise.resolve(queue.shift());
+    if(exit)return Promise.reject(new Error(who+' already exited: '+err));
+    return new Promise((resolve,reject)=>{
+      const t=setTimeout(()=>{const k=waiters.indexOf(w);if(k>=0)waiters.splice(k,1);reject(new Error(who+': no reply within '+DEADLINE+'ms '+err))},DEADLINE);
+      const w={resolve:l=>{clearTimeout(t);resolve(l)},reject:e=>{clearTimeout(t);reject(e)}};waiters.push(w);
+    });
+  };
+  const send=cmd=>p.stdin.write(cmd+'\n');
+  // Reads one command's reply: any 'retry' lines, then the terminal line.
+  const reply=async()=>{let retries=0;for(;;){const l=await line();if(l==='retry'){retries++;continue}return {line:l,retries}}};
+  const waitForExit=async()=>{
+    let timer;
+    try{
+      return await Promise.race([closed,new Promise((_,reject)=>{
+        timer=setTimeout(()=>reject(new Error(who+' failed to exit')),DEADLINE);
+      })]);
+    }finally{clearTimeout(timer)}
+  };
+  const kill=async()=>{if(!exit)p.kill('SIGKILL');await waitForExit()};
+  return {who,send,reply,line,waitForExit,kill};
+}
+
+test('concurrent processes never lose, duplicate or reorder a revision',{timeout:120000},async()=>{
   const file=tmp();new ImpactJournal(file,5).close();
-  const workers=['W1','W2','W3','W4'],count=15;let ready=0;
-  const results=await Promise.all(workers.map(w=>run([file,w,count,1],(out,p)=>{
-    if(!p.ready&&out.startsWith('ready\n')){p.ready=true;if(++ready===workers.length)fs.writeFileSync(file+'.go','')}})));
-  for(const r of results)assert.equal(r.code,0,r.err);
-  const lines=r=>r.out.trim().split('\n').filter(l=>/^\d+$/.test(l)).map(Number);
-  const retries=results.reduce((n,r)=>n+r.out.split('\n').filter(l=>l==='retry').length,0);
-  // Writers really overlapped: some worker's revisions are not one contiguous block.
-  assert.ok(results.some(r=>{const v=lines(r);return v.at(-1)-v[0]!==v.length-1}),'no interleaving observed');
-  console.log('# concurrent writers: retries',retries,'per worker',results.map(r=>lines(r).join(',')).join(' | '));
-  const revs=results.flatMap(lines).sort((a,b)=>a-b);
-  assert.deepEqual(revs,Array.from({length:workers.length*count},(_,i)=>i+1));
-  const rows=new Map();for(const w of workers)for(let i=0;i<count;i++)rows.set(w+'_'+i,lateRow(w+'_'+i,'C'+w,1000+i));
-  const j=new ImpactJournal(file,5);
-  assert.equal(j.revision,60);assert.equal(pages(file),60);
-  assert.deepEqual(j.snapshot(),oracle(rows,5));j.close();
+  const workers=['W1','W2','W3','W4'],count=15,kids=[];
+  try{
+    for(const w of workers)kids.push(controlled(file,w));
+    for(const k of kids)assert.equal(await k.line(),'ready 0');
+    // Deterministic schedule: every worker's first commit in order, then seeded interleaving with races.
+    let x=8675309;const rnd=n=>{x=(x*16807)%2147483647;return Math.floor(x*n/2147483647)};
+    const left=new Map(workers.map(w=>[w,count])),ops=[];
+    for(const w of workers){ops.push({step:w});left.set(w,count-1)}
+    for(let t=0;[...left.values()].some(n=>n);t++){
+      const open=workers.filter(w=>left.get(w));
+      if(t%5===4&&open.length>1){const a=open[rnd(open.length)],rest=open.filter(w=>w!==a),b=rest[rnd(rest.length)];
+        ops.push({race:[a,b]});left.set(a,left.get(a)-1);left.set(b,left.get(b)-1)}
+      else{const w=open[rnd(open.length)];ops.push({step:w});left.set(w,left.get(w)-1)}
+    }
+    // Model: a worker whose view is behind the head must lose exactly one revision before it commits.
+    let head=0;const seen=new Map(workers.map(w=>[w,0])),want=new Map(workers.map(w=>[w,[]])),got=new Map(workers.map(w=>[w,[]]));
+    const wantRetry=new Map(workers.map(w=>[w,0])),gotRetry=new Map(workers.map(w=>[w,0]));let races=0;
+    const kid=w=>kids[workers.indexOf(w)];
+    const commit=(w,r)=>{const m=/^ok (\d+)$/.exec(r.line);assert.ok(m,w+' replied '+r.line);
+      got.get(w).push(+m[1]);gotRetry.set(w,gotRetry.get(w)+r.retries)};
+    for(const op of ops){
+      if(op.step){
+        const w=op.step,k=kid(w);
+        if(seen.get(w)<head)wantRetry.set(w,wantRetry.get(w)+1);
+        head++;want.get(w).push(head);seen.set(w,head);
+        k.send('step');commit(w,await k.reply());
+      }else{
+        // Two processes at the same head are released together and compete for one revision.
+        const [a,b]=op.race;
+        for(const w of [a,b]){kid(w).send('sync');assert.equal((await kid(w).reply()).line,'at '+head);seen.set(w,head)}
+        kid(a).send('step');kid(b).send('step');
+        const [ra,rb]=await Promise.all([kid(a).reply(),kid(b).reply()]);
+        // Exactly one wins head+1 at once; the other loses that revision, retries, and takes head+2.
+        const win=ra.retries===0?a:b,lose=win===a?b:a,[rw,rl]=win===a?[ra,rb]:[rb,ra];
+        assert.deepEqual([rw.line,rw.retries,rl.line,rl.retries],['ok '+(head+1),0,'ok '+(head+2),1],'race '+a+'/'+b);
+        want.get(win).push(head+1);want.get(lose).push(head+2);wantRetry.set(lose,wantRetry.get(lose)+1);
+        seen.set(win,head+1);seen.set(lose,head+2);head+=2;races++;
+        commit(win,rw);commit(lose,rl);
+      }
+    }
+    for(const k of kids){k.send('quit');assert.equal((await k.reply()).line,'bye');assert.deepEqual(await k.waitForExit(),{code:0,signal:null},k.who)}
+    const lines=w=>got.get(w),retries=workers.reduce((n,w)=>n+gotRetry.get(w),0);
+    // Writers really overlapped: some worker's revisions are not one contiguous block.
+    assert.ok(workers.some(w=>{const v=lines(w);return v.at(-1)-v[0]!==v.length-1}),'no interleaving observed');
+    console.log('# concurrent writers: races',races,'retries',retries,'per worker',workers.map(w=>lines(w).join(',')).join(' | '));
+    for(const w of workers){
+      assert.deepEqual(got.get(w),want.get(w),w+' revisions');assert.equal(gotRetry.get(w),wantRetry.get(w),w+' retries');
+      assert.equal(got.get(w).length,count,w+' commits');
+    }
+    assert.ok(races>0&&retries>=races,'writers competed: races '+races+' retries '+retries);
+    const revs=workers.flatMap(lines).sort((a,b)=>a-b);
+    assert.deepEqual(revs,Array.from({length:workers.length*count},(_,i)=>i+1));
+    const rows=new Map();for(const w of workers)for(let i=0;i<count;i++)rows.set(w+'_'+i,lateRow(w+'_'+i,'C'+w,1000+i));
+    const j=new ImpactJournal(file,5);
+    assert.equal(j.revision,60);assert.equal(pages(file),60);
+    assert.deepEqual(j.snapshot(),oracle(rows,5));j.close();
+  }finally{await Promise.all(kids.map(k=>k.kill()))}
 });
 
 test('a killed writer leaves exactly its committed prefix',async()=>{
