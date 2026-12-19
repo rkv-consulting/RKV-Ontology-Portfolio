@@ -631,3 +631,57 @@ test('mixed support: duplicate C9 masks missing C7 until isolated, no partial K3
   await reconstructB(env,approved);
   assert.deepEqual(env.store.rejections(),{...ZERO,malformed_feed:3});
 });
+
+// S06-15/18. SQLite ends a ROLLBACK transaction itself. FAIL leaves
+// the transaction open and requires explicit cleanup by the store.
+for(const [location,trigger,mode] of [
+  ['head','BEFORE UPDATE ON snapshot_heads','ROLLBACK'],
+  ['K3',"BEFORE INSERT ON snapshot_orders WHEN NEW.id='K3'",'ROLLBACK'],
+  ['head','BEFORE UPDATE ON snapshot_heads','FAIL']
+])
+test(`queue abort: ${mode} at ${location} defers approvals until the healthy retry blocks them`,async t=>{
+  const env=lab(t);
+  const {v1,c9,c7}=await approvedOnA(env);
+  const baseline=counts(env.storeFile);
+  assert.deepEqual(env.store.rejections(),ZERO);
+  // Install the fault after V1 is published.
+  const side=sql=>{const db=new DatabaseSync(env.storeFile);try {db.exec(sql);} finally {db.close();}};
+  const message=`injected queue ${location} ${mode}`;
+  side(`CREATE TRIGGER inject_fault ${trigger}
+    BEGIN SELECT RAISE(${mode},'${message}'); END`);
+  reassign(env);
+  const original=e=>e instanceof Error && e.message===message;
+  const reads=env.net.log.length, imports=env.sync.metrics().imports;
+  await assert.rejects(env.queue.dispatchBatch('dispatch',[c9,c7]),original);
+  // The failure came after a complete regenerated import, not from a read fault.
+  assert.ok(env.net.log.slice(reads).includes('orders /commitments'));
+  assert.ok(env.net.log.slice(reads).includes('support /accounts'));
+  assert.equal(env.sync.metrics().imports,imports,'nothing was published');
+  assert.equal(env.head(),v1,'trusted head must not move');
+  assert.deepEqual(counts(env.storeFile),baseline,'no new snapshot, account, order or head row');
+  assert.deepEqual(env.store.load('demo',v1).rows,EXPECTED_A);
+  assert.deepEqual(env.store.rejections(),ZERO,'a storage fault is not quarantine evidence');
+  for(const key of [c9,c7]) {
+    assert.equal(env.state(key),'QUEUED');
+    assert.equal(env.events(key).at(-1),'DEFERRED');
+  }
+  assert.equal(env.writes,0);
+  // The same store connection still fails closed with the original error.
+  await assert.rejects(env.sync.read(),original);
+  assert.equal(env.head(),v1);
+  assert.deepEqual(counts(env.storeFile),baseline);
+  assert.equal(env.writes,0);
+  // Repair the database, restart, and retry through the queue.
+  side('DROP TRIGGER inject_fault');
+  env.restart();
+  assert.deepEqual(await env.queue.dispatchBatch('dispatch',[c9,c7]),['BLOCKED','BLOCKED']);
+  const v2=env.head();
+  assert.notEqual(v2,v1);
+  assert.deepEqual(env.store.load('demo',v2).rows,EXPECTED_B);
+  assert.deepEqual(env.store.load('demo',v1).rows,EXPECTED_A,'history is immutable');
+  assert.deepEqual(env.store.trace('demo',v2,'C7').map(x=>x.id),['K1','K3','K5','K6','K9']);
+  assert.equal(env.sync.metrics().imports,1);
+  for(const key of [c9,c7]) assert.equal(env.state(key),'BLOCKED');
+  assert.deepEqual(env.store.rejections(),ZERO);
+  assert.equal(env.writes,0);
+});
