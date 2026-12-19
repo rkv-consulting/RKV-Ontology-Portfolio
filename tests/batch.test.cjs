@@ -404,3 +404,44 @@ test('ownership invalidation is limited to the affected snapshot',async t=>{
   assert.equal(await s.q.dispatch('dispatch',fresh),'DISPATCHING');
   assert.equal(s.writes,1);
 });
+
+test('a late proposal cannot reuse conflicted evidence after the sweep or restart',async t=>{
+  const {OwnershipConflict}=require('../lab/ownership.cjs');
+  const s=setup(t), open=()=>s.open(v=>v===s.view.version);
+  s.view.version='shared';
+  s.q=open();
+  const [key]=await s.approve(['C0']);
+  const other=open(), started=Promise.withResolvers(), resume=Promise.withResolvers();
+  s.onRead=()=>{started.resolve();return resume.promise;};
+  const late=other.propose('propose','C1');
+  await started.promise;
+  s.onRead=()=>{throw new OwnershipConflict('Ownership mismatch');};
+  await assert.rejects(s.q.dispatch('dispatch',key),OwnershipConflict);
+  s.onRead=null;
+  resume.resolve();
+  await assert.rejects(late,/Ownership evidence invalidated/);
+  await assert.rejects(open().propose('propose','C2'),/Ownership evidence invalidated/);
+  assert.equal(s.q.snapshot().actions.length,1);
+  s.view.version='fresh';
+  const [fresh]=await s.approve(['C1']);
+  assert.equal(await open().dispatch('dispatch',fresh),'DISPATCHING');
+  assert.equal(s.writes,1);
+});
+
+test('legacy conflict events invalidate outstanding and future proposals on upgrade',async t=>{
+  const s=setup(t), open=()=>s.open(v=>v===s.view.version);
+  s.view.version='legacy';
+  s.q=open();
+  const [conflict,sibling]=await s.approve(['C0','C1']);
+  const db=new DatabaseSync(s.file);
+  try {
+    db.exec('DROP TABLE invalid_ownership');
+    db.prepare("UPDATE actions SET state='BLOCKED' WHERE key=?").run(conflict);
+    db.prepare("INSERT INTO events(at,actor,event,key,detail) VALUES(?,?,'BLOCKED',?,?)")
+      .run(new Date(start).toISOString(),'dispatch',conflict,
+        'Ownership evidence invalidated. Reconcile before new approval. No write attempted.');
+  } finally { db.close(); }
+  assert.equal(await open().dispatch('dispatch',sibling),'BLOCKED');
+  await assert.rejects(open().propose('propose','C2'),/Ownership evidence invalidated/);
+  assert.equal(s.writes,0);
+});
