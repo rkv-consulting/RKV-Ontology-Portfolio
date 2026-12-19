@@ -1,6 +1,7 @@
 'use strict';
 // The pilot consumes the verified feed contract. /version is a compact,
 // source-owned projection, only trusted on the immutable mock endpoints.
+const {OwnershipConflict}=require('../../lab/ownership.cjs');
 const {isDeepStrictEqual} = require('node:util');
 const {readFeed,isIso,validId} = require('../feeds/read.cjs');
 const {verifyPair} = require('../feeds/verify.cjs');
@@ -82,7 +83,7 @@ function createSync({orders,support,store,ownership,clock=Date.now,scenario={},t
         throw Error('Invalid source modification time');
     }
     if(rows.length!==links.size || rows.some(row=>links.get(row.id)!==row.customer))
-      throw Error('Ownership mismatch. Quarantine order assignments.');
+      throw new OwnershipConflict('Ownership mismatch. Quarantine order assignments.');
     if(!isDeepStrictEqual(await versions(get),[pin.orders,pin.support]))
       throw Error('Sources changed before publication');
     const asOf=clock(),validUntil=Math.min(expires,checkClock(pin,asOf,ageMs,skewMs));
@@ -106,7 +107,7 @@ function createSync({orders,support,store,ownership,clock=Date.now,scenario={},t
       }
       return importFull(get,binding,linkDigest);
     });
-    if(resolve && identity(authority())!==linkDigest) throw Error('Ownership changed during read');
+    if(resolve && identity(authority())!==linkDigest) throw new OwnershipConflict('Ownership changed during read');
     const version=pair===prior?head:store.publish(pair);
     if(pair!==prior) stats.imports++;
     if(store.current('demo')!==version) throw Error('Concurrent snapshot superseded this decision');
@@ -121,7 +122,7 @@ function createSync({orders,support,store,ownership,clock=Date.now,scenario={},t
     const asOf=clock();
     checkClock(pair.pin,asOf,ageMs,skewMs);
     if(resolve && (identity(authority())!==pair.pin.linkDigest || asOf>=pair.validUntil))
-      throw Error('Ownership expired');
+      throw new OwnershipConflict('Ownership expired');
     if(store.current('demo')!==version) throw Error('Superseded decision');
     // Isolate the returned evidence from the private cache.
     return {...assess({...pair,pin:structuredClone(pair.pin),asOf},config),version};

@@ -2,6 +2,7 @@
 // Local transactional outbox. A production service must derive the caller
 // identity, source access and permission checks from authenticated context.
 const {DatabaseSync} = require('node:sqlite');
+const {OwnershipConflict}=require('./ownership.cjs');
 const {isDeepStrictEqual} = require('node:util');
 const {digest} = require('../integrations/http/pair.cjs');
 
@@ -223,6 +224,9 @@ class ReviewQueue {
         if(failure==='site') {
           this.#transition(key,'QUEUED','BLOCKED',actor,
             'Site scope changed after approval. Site forecasts are read-only. No write attempted.');
+        } else if(failure==='ownership') {
+          this.#transition(key,'QUEUED','BLOCKED',actor,
+            'Ownership evidence invalidated. Reconcile before new approval. No write attempted.');
         } else if(failure) this.#event(actor,'DEFERRED',key,'Source recheck failed. No write attempted.');
         return true;
       });
@@ -264,7 +268,9 @@ class ReviewQueue {
     catch(error) {
       // A scoped decision permanently invalidates this unscoped approval.
       // A temporary outage can wait for a successful source recheck.
-      const failure=error instanceof SiteScopeError ? 'site' : 'unavailable';
+      // Each pending approval is bound to the entire source pair.
+      const failure=error instanceof SiteScopeError ? 'site' :
+        error instanceof OwnershipConflict ? 'ownership' : 'unavailable';
       if(this.#pending(actor,pending,failure).length) throw error;
       return states();
     }

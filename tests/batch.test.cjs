@@ -351,3 +351,14 @@ test('owner change blocks send across restart and reversion',async t=>{
   assert.deepEqual(await s.open().dispatchBatch('dispatch',keys),['BLOCKED']);
   assert.equal(s.writes,0);
 });
+
+test('temporary recheck failure preserves approval for a healthy retry',async t=>{
+  const s=setup(t), [key]=await s.approve(['C0']);
+  s.onRead=()=>{throw Error('Source unavailable');};
+  await assert.rejects(s.q.dispatch('dispatch',key),/Source unavailable/);
+  assert.equal(s.writes,0);
+  assert.equal(s.q.snapshot().actions[0].state,'QUEUED');
+  s.onRead=null;
+  assert.equal(await s.open().dispatch('dispatch',key),'DISPATCHING');
+  assert.equal(s.writes,1);
+});
