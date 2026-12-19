@@ -20,7 +20,7 @@
  *     requests: [{ id, tenant, unit, category, urgent }]       // access fields are ignored
  *   },
  *   manufacturing: {
- *     lots:         [{ id, tenant, sku, quality: 'pass' | 'hold' | 'fail' }],
+ *     lots:         [{ id, tenant, sku, onHand?, quality: 'pass' | 'hold' | 'fail' }],
  *     inventory:    [{ sku, tenant, onHand }],                 // shared across reservations
  *     reservations: [{ id, tenant, sku, lotId, qty }]          // allocated in input order
  *   }
@@ -191,10 +191,23 @@ function fieldServiceQueue(slots, requests) {
     const id = get(slot, 'id');
     if (!isId(id) || dupSlots.has(id)) continue;
     const capacity = get(slot, 'capacity');
-    if (isCount(capacity)) slotState.set(id, { capacity, booked: 0 });
-    else badSlots.add(id);
+    const technician = get(slot, 'technicianId');
+    const site = get(slot, 'siteId');
+    const start = get(slot, 'startMinute');
+    const end = get(slot, 'endMinute');
+    const travel = get(slot, 'travelTo');
+    const timed = ['technicianId','siteId','startMinute','endMinute','travelTo'].some(key => own(slot,key));
+    if (!isCount(capacity) || (timed && (!isId(technician) || !isId(site) ||
+      !isCount(start) || !isCount(end) || end <= start || (travel !== undefined && !isObj(travel))))) {
+      badSlots.add(id);
+      continue;
+    }
+    slotState.set(id, { capacity, booked: 0, timed, technician, site, start, end, travel });
   }
 
+  const modes = new Set([...slotState.values()].map(slot => slot.timed));
+  const mixedModes = modes.size > 1;
+  const schedules = new Map();
   const items = [];
   const dupRequests = duplicateIds(requests, 'id');
   for (const request of requests) {
@@ -219,11 +232,30 @@ function fieldServiceQueue(slots, requests) {
     else if (!eligible) items.push({ ...base, decision: 'CLOSED', reason: 'INELIGIBLE' });
     else if (badSlots.has(slotId)) items.push({ ...base, decision: 'REVIEW', reason: 'AMBIGUOUS_SLOT' });
     else if (!slotState.has(slotId)) items.push({ ...base, decision: 'REVIEW', reason: 'UNKNOWN_SLOT' });
+    else if (mixedModes) items.push({ ...base, decision: 'REVIEW', reason: 'MIXED_SLOT_MODES' });
     else {
       const state = slotState.get(slotId);
       if (state.booked >= state.capacity) {
         items.push({ ...base, decision: 'WAITLIST', reason: 'SLOT_FULL' });
       } else {
+        if (state.timed) {
+          const assigned = schedules.get(state.technician) ?? [];
+          const position = assigned.findIndex(slot => slot.start > state.start);
+          const index = position === -1 ? assigned.length : position;
+          const legs = [[assigned[index - 1], state], [state, assigned[index]]]
+            .filter(([from, to]) => from && to);
+          const minutes = legs.map(([from, to]) => from.site === to.site ? 0 : get(from.travel, to.site));
+          if (minutes.some(value => !isCount(value))) {
+            items.push({ ...base, decision: 'REVIEW', reason: 'MISSING_TRAVEL_TIME' });
+            continue;
+          }
+          if (legs.some(([from, to], i) => to.start - from.end < minutes[i])) {
+            items.push({ ...base, decision: 'WAITLIST', reason: 'TRAVEL_CONFLICT' });
+            continue;
+          }
+          assigned.splice(index, 0, state);
+          schedules.set(state.technician, assigned);
+        }
         state.booked += 1;
         items.push({ ...base, decision: 'BOOKED', reason: 'CAPACITY_AVAILABLE' });
       }
@@ -275,13 +307,16 @@ function propertyQueue(requests) {
 function manufacturingQueue(lots, inventory, reservations) {
   const dupLots = duplicateIds(lots, 'id');
   const lotState = new Map();
+  const lotsPerSku = new Map();
   for (const lot of lots) {
     const id = get(lot, 'id');
-    if (!isId(id) || dupLots.has(id)) continue;
     const sku = get(lot, 'sku');
+    if (isId(sku)) lotsPerSku.set(sku, (lotsPerSku.get(sku) ?? 0) + 1);
+    if (!isId(id) || dupLots.has(id)) continue;
     const quality = get(lot, 'quality');
     lotState.set(id, {
       sku: isId(sku) ? sku : null,
+      onHand: get(lot, 'onHand'), reserved: 0,
       quality: quality === 'pass' || quality === 'hold' || quality === 'fail' ? quality : 'unknown'
     });
   }
@@ -328,7 +363,13 @@ function manufacturingQueue(lots, inventory, reservations) {
     else if (!stock.has(sku)) items.push({ ...base, decision: 'REVIEW', reason: 'UNKNOWN_INVENTORY' });
     else {
       const s = stock.get(sku);
-      const available = s.onHand - s.reserved;
+      const hasLotStock = isCount(lot.onHand);
+      if (!hasLotStock && (lot.onHand !== undefined || lotsPerSku.get(sku) > 1)) {
+        items.push({ ...base, decision: 'REVIEW', reason: 'UNKNOWN_LOT_INVENTORY' });
+        continue;
+      }
+      const available = Math.min(s.onHand - s.reserved,
+        hasLotStock ? lot.onHand - lot.reserved : Infinity);
       if (s.waiting) {
         items.push({ ...base, decision: 'HOLD', reason: 'EARLIER_SHORTAGE' });
       } else if (qty > available) {
@@ -336,6 +377,7 @@ function manufacturingQueue(lots, inventory, reservations) {
         items.push({ ...base, decision: 'SHORT', reason: 'INSUFFICIENT_INVENTORY', shortQty: qty - available });
       } else {
         s.reserved += qty;
+        lot.reserved += qty;
         items.push({ ...base, decision: 'RESERVED', reason: 'ALLOCATED' });
       }
     }
