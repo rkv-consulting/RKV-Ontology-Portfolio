@@ -1,4 +1,8 @@
-# RKV coding team on one machine
+# RKV engineering team
+
+**Start with the [current T3 execution plan](PLAN.md).** [Read the run history](ITERATIONS.md) before assigning work.
+
+## Historical setup
 
 **Archived Kanban exercise.** The visits implementation and tests already exist on the Phase 2 team branch. Use [T3 setup](T3-HOST.md) and [the current work log](ITERATIONS.md). Do not enqueue the historical visits cards alongside another scheduler. The following describes the original task contract and alternative setup.
 

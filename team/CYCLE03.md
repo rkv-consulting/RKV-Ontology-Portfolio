@@ -1,5 +1,7 @@
 # RKV synthetic team programme
 
+See the [execution map](PLAN.md), [data plan](DATA-PLAN.md), [business workflow cards](WORKFLOWS.md), [QA commands](QA-PLAN.md) and [tool decisions](TOOLS.md). Keep these work orders subordinate to current branch evidence.
+
 Use one active pass per project. Record owner, phase, head, changed file digests, acceptance tests, failures and next action under ignored runs/rkv-cycle03. Start with an exclusive mkdir of runs/rkv-cycle03/active, record the T3 run identity, release in finally. Verify prior completion before recovering an abandoned lock. No live writes, personal data, customer trials, credential reads, account changes or deployment.
 
 ## Integration boundary

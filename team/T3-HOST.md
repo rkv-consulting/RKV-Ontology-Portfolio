@@ -1,5 +1,7 @@
 # Run RKV in T3 Code
 
+The [execution plan](PLAN.md) records the current per-thread permissions and project roles. The starter below still uses supervised defaults. Do not run a second host for the same work.
+
 Use a dedicated, unprivileged account on the Mac or Linux host that runs Hermes. Use a reviewed RKV checkout with a valid Git commit, Git, Node 24 and npx. Keep the host free of customer data and deployment keys. Worktrees share the same operating-system account. T3 is for supervised assignments. The hosted coding schedule owns the draft integration branch. Leave `board.cjs enqueue` and competing issue or schedule triggers off for the same tasks.
 
 ## Start in one command
