@@ -95,18 +95,22 @@ const receipt = id => "INSERT INTO rkv.receipt(tenant,action_id,external_id,read
 function approve(id,digest="a") {
   return "INSERT INTO rkv.approval(tenant,action_id,digest,proposer) VALUES('A','"+id+"',repeat('"+digest+"',64),'planner');";
 }
+// Capture the source inventory separately from the archives in this drill.
+const claimInventory='SELECT to_jsonb(c)::text FROM rkv.dispatch_claim c ORDER BY tenant,action_id';
+
 // Simulate an older restore in a separate database. The claim archive and
 // local receiver survive independently of the database being restored.
-function olderRestore(archive) {
+function olderRestore(archive,claims,expectedClaims,scenario) {
   const {SandboxDesk}=require('../lab/destination.cjs');
-  const receiver=join(root,'receiver.sqlite');
+  const receiver=join(root,scenario+'.sqlite');
   const key='A/i1/C1/desk/internal_review';
   const payload={tenant:'demo',kind:'internal_review',customer:'C1',incident:'i1',
     orderIds:['K1'],exposureCents:12345};
   const desk=new SandboxDesk(receiver);
-  try {desk.create(key,payload);} finally {desk.close();}
-  const claims=join(root,'claims.dump');
-  run('pg_dump',['-w','-Fc','-t','rkv.dispatch_claim','--data-only','-f',claims],db());
+  try {
+    desk.create(key,scenario==='receiver-mismatch' ? {...payload,exposureCents:12346} : payload);
+  } finally {desk.close();}
+
   const target='before_claim';
   const restored=(q,user=admin)=>run('psql',args,{...db(user),PGDATABASE:target},q);
   const restore=file=>run('pg_restore',['-w','--single-transaction','-d',target,file],db());
@@ -121,6 +125,18 @@ function olderRestore(archive) {
   // Negative control under the administrator connection. Never dispatch.
   assert.equal(restored("BEGIN; SET LOCAL SESSION AUTHORIZATION sender2; "+claim('a1')+" ROLLBACK;"),'t');
   restore(claims);
+  if(scenario==='changed-claimant')
+    restored("UPDATE rkv.dispatch_claim SET claimed_by='sender3' WHERE action_id='a1';");
+  function hold(reason) {
+    assert.equal(restored(`SELECT count(*) FROM pg_roles WHERE rolcanlogin
+      AND pg_has_role(oid,'rkv_dispatch','USAGE') AND NOT rolsuper
+      AND has_database_privilege(oid,current_database(),'CONNECT')`),'0');
+    assert.equal(restored('SELECT count(*) FROM rkv.receipt;'),'0');
+    assert.equal(restored('SELECT count(*) FROM rkv.outcome;'),'0');
+    sql('DROP DATABASE before_claim;');
+    return {scenario,reason};
+  }
+  if(restored(claimInventory)!==expectedClaims) return hold('claim mismatch');
   const operation=`SELECT concat_ws('/',tenant,incident,customer_id,destination,kind)
     FROM rkv.dispatch_claim WHERE tenant='A' AND action_id=`;
   const readback=new SandboxDesk(receiver);
@@ -130,7 +146,8 @@ function olderRestore(archive) {
     assert.equal(accepted,key);
     assert.equal(unresolved,'A/i2/C1/desk/internal_review');
     const found=readback.lookup(accepted);
-    assert.deepEqual(found,{id:'SD-1',key,payload});
+    if(!require('node:util').isDeepStrictEqual(found,{id:'SD-1',key,payload}))
+      return hold('receiver mismatch');
     assert.equal(readback.lookup(unresolved),null);
     assert.equal(readback.count(),1);
     // Synthetic receipt only. The unmatched claim stays reserved for review.
@@ -230,11 +247,23 @@ async function trial() {
   await waitFor('claim_loser',"(state='idle in transaction' OR "+blockedBy('claim_winner')+")");
   assert.equal(await winner('COMMIT;'),'t');
   assert.equal(await competitor('COMMIT;'),'f');
+  const dumpClaims=file=>run('pg_dump',['-w','-Fc','-t','rkv.dispatch_claim','--data-only','-f',file],db());
+  const partial=join(root,'partial.dump');
+  dumpClaims(partial);
   assert.equal(sql("BEGIN; "+claim('a2')+" ROLLBACK;",'sender2'),'t');
   assert.equal(sql(claim('a2'),'sender3'),'t');
   assert.equal(sql(pending,'sender2'),'a1\na2'); // Observation alone does not reserve a send.
   checks.push('Two dispatch transactions overlap. One wins a1. Rolled-back a2 is claimable again.');
-  const recovery=olderRestore(archive);
+  const expectedClaims=sql(claimInventory);
+  const complete=join(root,'claims.dump');
+  dumpClaims(complete);
+  for(const scenario of ['partial','changed-claimant','receiver-mismatch']) {
+    const held=olderRestore(archive,scenario==='partial'?partial:complete,expectedClaims,scenario);
+    assert.deepEqual(held,{scenario,reason:scenario==='receiver-mismatch'?'receiver mismatch':'claim mismatch'});
+    checks.push('Dispatch stayed disabled with no receipt or outcome for '+scenario);
+  }
+  const recovery=olderRestore(archive,complete,expectedClaims,'healthy');
+  assert.equal(recovery.recoveredClaims,2);
   checks.push('Pre-claim restore fenced until both reservations recovered and receiver checked');
   const staleRead='BEGIN ISOLATION LEVEL REPEATABLE READ; ';
   await client('stale_receipt','checker',staleRead+receipt('a1'))('',/42501/);
