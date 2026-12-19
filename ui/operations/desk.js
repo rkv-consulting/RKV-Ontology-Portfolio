@@ -218,7 +218,13 @@ function ask(value){
  return push('reply','I couldn’t match that to a local command. Ask for a record by ID, an exposure breakdown, a shift handoff, a review task or a CSV export.',[],[['See commands','help']])
 }
 function act(raw){
- const [k,v]=raw.split(':'),group=()=>v?v.split(',').map(find).filter(Boolean):scoped();
+ const [k,v]=raw.split(':');
+ const grouped=['brief','savebrief','csv','results'].includes(k);
+ const selected=grouped&&v?v.split(',').map(find):null;
+ if((selected&&selected.some(r=>!r))||(['record','explain'].includes(k)&&!find(v))){
+  modal('Evidence unavailable','<p>Refresh the records and try again.</p>');return
+ }
+ const group=()=>selected??scoped();
  if(['agent','inspect','approve','business','station','preset','custom'].includes(k))return agentEvent(k,v);
  if(k==='go')return go(v);
  if(k==='period'){duration=Number(v);render();$('[data-do="period:'+v+'"]').focus({preventScroll:true});return}
