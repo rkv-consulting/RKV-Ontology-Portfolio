@@ -299,3 +299,176 @@ test('registry lag: regenerated pair moves K3 but owner control still says C9, s
   for(const key of [c9,c7]) assert.equal(env.state(key),'BLOCKED');
   assert.equal(env.writes,0);
 });
+
+// S06-17 quarantine evidence: durable, aggregate rejection counters in SQLite.
+const ZERO={ownership_conflict:0,malformed_feed:0,checksum_mismatch:0};
+function rejectionRows(file) {
+  const db=new DatabaseSync(file);
+  try {
+    return {columns:db.prepare('PRAGMA table_info(sync_rejections)').all().map(c=>c.name),
+      rows:db.prepare('SELECT reason,count FROM sync_rejections ORDER BY reason').all().map(r=>({...r}))};
+  } finally {db.close();}
+}
+function breakRecorder(file) {
+  // A second connection removes the evidence table: every later record fails.
+  const db=new DatabaseSync(file);
+  try {db.exec('DROP TABLE sync_rejections');} finally {db.close();}
+}
+function malform(env) {
+  env.links.set('K3','C7');
+  env.at(T1);
+  const bad=ordersFeed('b',T1,ORDERS_B,{changed:['K3']});
+  bad.items=bad.items.map(x=>x.order_id==='K3'?{...x,amount_cents:'46325'}:x);
+  env.net.state[ORDERS]={manifest:bad.manifest,items:bad.items};
+  env.net.state[SUPPORT]=supportFeed('b',T1);
+}
+const isFeed=codes=>e=>e?.name==='FeedProblem' && codes.includes(e.code);
+
+test('quarantine control: healthy import and transient faults record no rejection evidence',async t=>{
+  const env=lab(t);
+  const {c9,c7}=await approvedOnA(env);
+  assert.deepEqual(env.store.rejections(),ZERO);
+  reassign(env);
+  env.net.interrupt[SUPPORT]='late';
+  await assert.rejects(env.queue.dispatchBatch('dispatch',[c9,c7]),/simulated second page reset/);
+  env.net.interrupt[SUPPORT]='switch';
+  await assert.rejects(env.sync.read(),/changed-on-page-two/);
+  assert.deepEqual(env.store.rejections(),ZERO,'transient faults are not quarantine evidence');
+  env.net.interrupt[SUPPORT]=false;
+  assert.deepEqual(await env.queue.dispatchBatch('dispatch',[c9,c7]),['BLOCKED','BLOCKED']);
+  assert.deepEqual(env.store.rejections(),ZERO);
+});
+
+test('quarantine: ownership conflict is counted durably, keeps V1 and still blocks both approvals',async t=>{
+  const env=lab(t);
+  const {v1,c9,c7}=await approvedOnA(env);
+  const baseline=counts(env.storeFile);
+  reassign(env);
+  env.links.set('K3','C9');
+  await assert.rejects(env.queue.dispatch('dispatch',c9),e=>e?.constructor?.name==='OwnershipConflict');
+  assert.equal(env.head(),v1);
+  assert.deepEqual(counts(env.storeFile),baseline);
+  for(const key of [c9,c7]) assert.equal(env.state(key),'BLOCKED');
+  await assert.rejects(env.sync.read(),/Ownership mismatch/);
+  env.restart();
+  assert.deepEqual(env.store.rejections(),({...ZERO,ownership_conflict:2}),'survives restart');
+  assert.equal(env.head(),v1);
+  assert.equal(env.writes,0);
+});
+
+test('quarantine: checksum mismatch is counted and changes nothing else',async t=>{
+  const env=lab(t);
+  const {v1,c9,c7}=await approvedOnA(env);
+  const baseline=counts(env.storeFile);
+  reassign(env,{regenerate:false});
+  await assert.rejects(env.queue.dispatchBatch('dispatch',[c9,c7]),isFeed(['content_mismatch']));
+  assert.equal(env.head(),v1);
+  assert.deepEqual(counts(env.storeFile),baseline);
+  for(const key of [c9,c7]) assert.equal(env.state(key),'QUEUED');
+  env.restart();
+  assert.deepEqual(env.store.rejections(),({...ZERO,checksum_mismatch:1}));
+  assert.equal(env.writes,0);
+});
+
+test('quarantine: malformed feed record is counted, keeps V1 and defers',async t=>{
+  const env=lab(t);
+  const {v1,c9,c7}=await approvedOnA(env);
+  const baseline=counts(env.storeFile);
+  malform(env);
+  await assert.rejects(env.queue.dispatchBatch('dispatch',[c9,c7]),isFeed(['invalid_record']));
+  assert.equal(env.head(),v1);
+  assert.deepEqual(counts(env.storeFile),baseline);
+  for(const key of [c9,c7]) {assert.equal(env.state(key),'QUEUED');assert.equal(env.events(key).at(-1),'DEFERRED');}
+  env.restart();
+  assert.deepEqual(env.store.rejections(),({...ZERO,malformed_feed:1}));
+  assert.equal(env.writes,0);
+});
+
+for(const kind of ['ownership','checksum','malformed'])
+test(`quarantine recording failure (${kind}): original failure type, trusted head and queue outcome are preserved`,async t=>{
+  const env=lab(t);
+  const {v1,c9,c7}=await approvedOnA(env);
+  const baseline=counts(env.storeFile);
+  breakRecorder(env.storeFile);
+  if(kind==='ownership') {reassign(env);env.links.set('K3','C9');}
+  else if(kind==='checksum') reassign(env,{regenerate:false});
+  else malform(env);
+  const expected=kind==='ownership'?e=>e?.constructor?.name==='OwnershipConflict':
+    isFeed(kind==='checksum'?['content_mismatch']:['invalid_record']);
+  await assert.rejects(env.queue.dispatchBatch('dispatch',[c9,c7]),expected);
+  await assert.rejects(env.sync.read(),expected);
+  assert.equal(env.head(),v1);
+  assert.deepEqual(counts(env.storeFile),baseline);
+  for(const key of [c9,c7]) assert.equal(env.state(key),kind==='ownership'?'BLOCKED':'QUEUED');
+  assert.equal(env.writes,0);
+});
+
+test('quarantine evidence holds no payloads, text, URLs or identifiers and stays bounded',async t=>{
+  const env=lab(t);
+  await approvedOnA(env);
+  reassign(env,{regenerate:false});
+  await assert.rejects(env.sync.read(),/does not match/);
+  env.net.state[ORDERS]=ordersFeed('b',T1,ORDERS_B,{changed:['K3']});
+  env.links.set('K3','C9');
+  await assert.rejects(env.sync.read(),/Ownership mismatch/);
+  const {columns,rows}=rejectionRows(env.storeFile);
+  assert.deepEqual(columns,['reason','count']);
+  assert.deepEqual(rows,[{reason:'checksum_mismatch',count:1},{reason:'ownership_conflict',count:1}]);
+  const bytes=fs.readFileSync(env.storeFile).toString('latin1');
+  for(const raw of ['does not match','Ownership mismatch','127.0.0.1','41901',TOKEN,'fingerprint','46325'])
+    assert.ok(!bytes.includes(raw),'raw value persisted: '+raw);
+  const db=new DatabaseSync(env.storeFile);
+  try {
+    assert.throws(()=>db.prepare("INSERT INTO sync_rejections VALUES('K3 order',1)").run(),/CHECK/);
+    db.prepare("UPDATE sync_rejections SET count=1000000 WHERE reason='checksum_mismatch'").run();
+    assert.throws(()=>db.prepare("UPDATE sync_rejections SET count=1000001").run(),/CHECK/);
+  } finally {db.close();}
+  const store=new SnapshotStore(env.storeFile);
+  try {
+    store.recordRejection('checksum_mismatch');
+    assert.equal(store.rejections().checksum_mismatch,1000000,'saturates at the bound');
+    assert.throws(()=>store.recordRejection('K3'),/Unknown rejection reason/);
+    assert.equal(Object.keys(store.rejections()).length,3);
+  } finally {store.close();}
+});
+
+test('quarantine compatibility: a prior store file without the evidence table opens, keeps its head and gains zero counters',async t=>{
+  const env=lab(t);
+  const {v1}=await approvedOnA(env);
+  breakRecorder(env.storeFile);
+  env.restart();
+  assert.equal(env.head(),v1);
+  assert.deepEqual(env.store.load('demo',v1).rows,EXPECTED_A);
+  assert.deepEqual(env.store.rejections(),ZERO);
+  // A store without the recorder (older or alternative backend) still fails closed.
+  const legacy={current:t=>env.store.current(t),load:(t,v)=>env.store.load(t,v),publish:p=>env.store.publish(p)};
+  const sync=createSync({orders:ORDERS,support:SUPPORT,token:TOKEN,store:legacy,
+    ownership:()=>({links:env.links,revision:'a'.repeat(64),expires:T0+300000}),clock:env.clock});
+  reassign(env,{regenerate:false});
+  await assert.rejects(sync.read(),isFeed(['content_mismatch']));
+  assert.equal(env.head(),v1);
+});
+
+for(const mode of ['getter','async']) test('recorder '+mode+' failure preserves ownership block',async t=>{
+  const env=lab(t), {v1,c9,c7}=await approvedOnA(env);
+  const fail=()=>{throw Error('recorder unavailable')};
+  Object.defineProperty(env.store,'recordRejection',mode==='getter'?{get:fail}:{value:async()=>fail()});
+  reassign(env);
+  env.links.set('K3','C9');
+  await assert.rejects(env.queue.dispatch('dispatch',c9),/Ownership mismatch/);
+  assert.equal(env.head(),v1);
+  for(const key of [c9,c7]) assert.equal(env.state(key),'BLOCKED');
+  assert.equal(env.writes,0);
+});
+
+test('a missing linked account counts once for coalesced refreshes',async t=>{
+  const env=lab(t), {v1}=await approvedOnA(env);
+  reassign(env);
+  const support=env.net.state[SUPPORT];
+  support.items=support.items.filter(row=>row.customer_id!=='C7');
+  support.manifest=manifestFor('support','b',T1,support.items);
+  await Promise.all([1,2].map(()=>assert.rejects(env.sync.read(),isFeed(['missing_account']))));
+  assert.equal(env.head(),v1);
+  assert.deepEqual(env.store.rejections(),{...ZERO,malformed_feed:1});
+  assert.equal(env.writes,0);
+});

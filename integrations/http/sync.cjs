@@ -3,7 +3,7 @@
 // source-owned projection, only trusted on the immutable mock endpoints.
 const {OwnershipConflict}=require('../../lab/ownership.cjs');
 const {isDeepStrictEqual} = require('node:util');
-const {readFeed,isIso,validId} = require('../feeds/read.cjs');
+const {readFeed,isIso,validId,FeedProblem} = require('../feeds/read.cjs');
 const {verifyPair} = require('../feeds/verify.cjs');
 const {withReadBudget} = require('./transport.cjs');
 const {assess} = require('./preview.cjs');
@@ -22,6 +22,18 @@ function checkClock(pin,now,ageMs,skewMs) {
       Math.abs(timestamps[0]-timestamps[1])>skewMs || now>=end)
     throw Error('Expired, skewed or future source capture');
   return end;
+}
+
+// Only these deterministic source rejections are counted. Transient transport
+// faults, clock and freshness failures stay uncounted.
+const CHECKSUM=new Set(['content_mismatch','total_mismatch']);
+const MALFORMED=new Set(['invalid_record','invalid_manifest','invalid_page','invalid_response',
+  'duplicate_record','missing_account','missing_record','unexpected_record','too_many_records','repeated_cursor']);
+function rejectionReason(error) {
+  if(error instanceof OwnershipConflict) return 'ownership_conflict';
+  if(error instanceof FeedProblem && CHECKSUM.has(error.code)) return 'checksum_mismatch';
+  if(error instanceof FeedProblem && MALFORMED.has(error.code)) return 'malformed_feed';
+  return null;
 }
 
 function validateAuthority(ownership) {
@@ -90,6 +102,18 @@ function createSync({orders,support,store,ownership,clock=Date.now,scenario={},t
     return {pin,rows,asOf,validUntil};
   }
   async function refresh() {
+    try { return await attempt(); }
+    catch(error) {
+      // SQLite records synchronously. An optional recorder must never delay
+      // or replace the original block or deferral, even if it rejects.
+      try {
+        const reason=rejectionReason(error);
+        if(reason) Promise.resolve(store.recordRejection?.(reason)).catch(()=>{});
+      } catch {}
+      throw error;
+    }
+  }
+  async function attempt() {
     const binding=authority(),linkDigest=identity(binding);
     const head=store.current('demo');
     const prior=head ? (memory?.version===head?memory.pair:store.load('demo',head)) : null;

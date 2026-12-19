@@ -36,7 +36,16 @@ const schema = `
     tenant TEXT PRIMARY KEY, version TEXT NOT NULL,
     FOREIGN KEY (tenant, version) REFERENCES snapshots(tenant, version)
   ) STRICT;
+  CREATE TABLE IF NOT EXISTS sync_rejections (
+    reason TEXT PRIMARY KEY
+      CHECK (reason IN ('ownership_conflict','malformed_feed','checksum_mismatch')),
+    count INTEGER NOT NULL CHECK (count BETWEEN 1 AND 1000000)
+  ) STRICT;
 `;
+// Rejection evidence is an aggregate counter per fixed reason. It never holds
+// payloads, error text, URLs or identifiers, and saturates at a fixed bound.
+const REJECTION_REASONS=Object.freeze(['ownership_conflict','malformed_feed','checksum_mismatch']);
+const REJECTION_CAP=1000000;
 
 const selectRows = `
   SELECT o.tenant, o.id, o.customer, o.resource, o.planned, o.due, o.amount, o.state, a.ticket
@@ -65,6 +74,18 @@ class SnapshotStore {
     catch (error) { this.#db.close(); throw error; }
   }
   close() { this.#db.close(); }
+  recordRejection(reason) {
+    ensure(REJECTION_REASONS.includes(reason),'Unknown rejection reason');
+    // Autocommit and separate from publication, so the trusted head never moves.
+    this.#db.prepare(`INSERT INTO sync_rejections VALUES(?,1)
+      ON CONFLICT(reason) DO UPDATE SET count=min(count+1,${REJECTION_CAP})`).run(reason);
+  }
+  rejections() {
+    const out=Object.fromEntries(REJECTION_REASONS.map(r=>[r,0]));
+    for(const {reason,count} of this.#db.prepare('SELECT reason,count FROM sync_rejections').all())
+      out[reason]=count;
+    return out;
+  }
   current(tenant) {
     return this.#db.prepare('SELECT version FROM snapshot_heads WHERE tenant=?').get(id(tenant))?.version ?? null;
   }
