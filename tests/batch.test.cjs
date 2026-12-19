@@ -341,3 +341,13 @@ test('conditional receiver refuses one stale item and retains the other across r
     assert.equal(restored.count(),1);
   } finally {restored.close();}
 });
+
+test('owner change blocks send across restart and reversion',async t=>{
+  const s=setup(t), keys=await s.approve(['C0']);
+  const old=s.view.context.owner;
+  s.view.context.owner='New owner';
+  assert.deepEqual(await s.q.dispatchBatch('dispatch',keys),['BLOCKED']);
+  s.view.context.owner=old;
+  assert.deepEqual(await s.open().dispatchBatch('dispatch',keys),['BLOCKED']);
+  assert.equal(s.writes,0);
+});
