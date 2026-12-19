@@ -178,9 +178,14 @@ async function trial() {
   assert.equal(sql(claim('a2'),'sender3'),'t');
   assert.equal(sql(pending,'sender2'),'a1\na2'); // Observation alone does not reserve a send.
   checks.push('Two dispatch transactions overlap. One wins a1. Rolled-back a2 is claimable again.');
+  const staleRead='BEGIN ISOLATION LEVEL REPEATABLE READ; ';
+  await client('stale_receipt','checker',staleRead+receipt('a1'))('',/42501/);
   sql(receipt('a1'),'checker');
   assert.equal(sql('SELECT count(*) FROM rkv.outcome;','observer'),'0');
-  sql("INSERT INTO rkv.outcome(tenant,action_id,source_ref,result,observed_at) VALUES('A','a1','source1','completed',now());",'observer');
+  const observation="INSERT INTO rkv.outcome(tenant,action_id,source_ref,result,observed_at) VALUES('A','a1','source1','completed',now());";
+  await client('stale_outcome','observer',staleRead+observation)('',/42501/);
+  sql(observation,'observer');
+  checks.push('Receipt and outcome writers reject stale transaction snapshots');
   const interrupted=client('inflight','checker','BEGIN; '+receipt('a2'),true);
   await waitFor('inflight');
   assert.equal(sql(pending,'sender2'),'a2');
@@ -188,11 +193,14 @@ async function trial() {
   await interrupted('SELECT 1;',/connection|terminat|server closed/i);
   await boot();
   assert.match(readFileSync(data+'.log','utf8'),/automatic recovery in progress|redo starts at/);
-  function verify() {
+  function verify(disputed=false) {
     assert.equal(sql(source,'writer'),'1|12345');
     assert.equal(sql(source,'other'),'0|');
     assert.equal(sql(pending,'sender'),'');
-    assert.equal(sql(pending,'sender2'),'a2');
+    assert.equal(sql(pending,'sender2'),disputed?'':'a2');
+    assert.equal(sql('SELECT count(*) FROM rkv.trusted_outcome;','observer'),disputed?'0':'1');
+    assert.equal(sql('SELECT action_id,external_id FROM rkv.dispute ORDER BY action_id;','checker'),
+      disputed?'a1|desk-a1\na2|desk-a1':'');
     assert.equal(sql('SELECT action_id,external_id,verifier FROM rkv.receipt;','checker'),'a1|desk-a1|checker');
     assert.equal(sql('SELECT action_id,result,observed_by FROM rkv.outcome;','observer'),'a1|completed|observer');
     assert.equal(sql('SELECT action_id,claimed_by FROM rkv.dispatch_claim ORDER BY action_id;','sender2'),'a1|sender2\na2|sender3');
@@ -202,6 +210,11 @@ async function trial() {
   }
   verify();
   checks.push('Immediate server stop and WAL recovery retain the committed receipt only. No completion inferred.');
+  // A second claim reports the first receipt. Retain the observation, remove credit.
+  const collision=receipt('a2').replace('desk-a2','desk-a1');
+  sql(collision+collision,'checker');
+  verify(true);
+  checks.push('Duplicate receipt reports hold both claims and remove trusted outcome credit');
   run('pg_dumpall',['-w','--roles-only','--no-role-passwords','-f',join(root,'roles.sql')],db());
   run('pg_dump',['-w','-Fc','-f',join(root,'data.dump')],db());
   const backup=join(root,'basebackup');
@@ -214,7 +227,7 @@ async function trial() {
   data=backup;
   await boot();
   assert.equal(sql('SHOW data_directory;'),require('node:fs').realpathSync(backup));
-  verify();
+  verify(true);
   checks.push('Physical base backup, manifest verification and independent boot preserve checked invariants');
   control('-m','fast','stop');
   await init('restored');
@@ -228,15 +241,22 @@ async function trial() {
     delete credentials[login];
     sql("ALTER ROLE "+login+" PASSWORD '"+pass(login)+"';");
   }
-  verify();
+  verify(true);
   checks.push('Logical restore in a distinct empty cluster with fresh trial passwords preserves checked invariants');
+  // A later distinct receipt must not silently clear the manual dispute.
+  sql(receipt('a2'),'checker');
+  await client('held_outcome','observer',
+    "INSERT INTO rkv.outcome(tenant,action_id,source_ref,result,observed_at) VALUES('A','a2','source2','completed',now());")('',/23514/);
+  assert.equal(sql('SELECT count(*) FROM rkv.outcome;','observer'),'1');
+  assert.equal(sql('SELECT count(*) FROM rkv.trusted_outcome;','observer'),'0');
+  checks.push('Restored disputes prevent new outcomes even after a distinct receipt arrives');
   await client('claim_override','sender2',
     "INSERT INTO rkv.dispatch_claim(tenant,action_id,claimed_by) VALUES('A','expired','sender3');")('',/42501/);
   await client('actor_override','planner2',
     intent('forged','i5').replace('kind,digest', 'kind,proposer,digest').replace("',repeat(", "','planner',repeat("))('',/42501/);
   sql(intent('old','i4')+intent('awaiting','i5'),'planner');
   sql(approve('old'),'reviewer');
-  assert.equal(sql(pending,'sender3'),'a2\nold');
+  assert.equal(sql(pending,'sender3'),'old');
   const updated=structuredClone(pair);
   updated.pin.captured_at=new Date(now-30000).toISOString();
   updated.pin.orders.snapshot_id='o2';

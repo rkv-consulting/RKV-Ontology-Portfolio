@@ -230,7 +230,8 @@ CREATE FUNCTION check_receipt() RETURNS trigger LANGUAGE plpgsql
 SET search_path=pg_catalog,rkv,pg_temp AS $$
 DECLARE prior receipt%ROWTYPE;
 BEGIN
-  IF NEW.tenant IS DISTINCT FROM my_tenant() THEN RAISE EXCEPTION 'wrong tenant'; END IF;
+  IF NEW.tenant IS DISTINCT FROM my_tenant() OR current_setting('transaction_isolation') <> 'read committed'
+    THEN RAISE EXCEPTION 'invalid scope or isolation' USING ERRCODE='42501'; END IF;
   PERFORM pg_advisory_xact_lock(hashtextextended('receipt:'||NEW.tenant,0));
   FOR prior IN SELECT * FROM receipt WHERE tenant=NEW.tenant AND
     (external_id=NEW.external_id OR action_id=NEW.action_id) LOOP
@@ -244,6 +245,22 @@ BEGIN
   RETURN NEW;
 END $$;
 CREATE TRIGGER verify_receipt BEFORE INSERT ON receipt FOR EACH ROW EXECUTE FUNCTION check_receipt();
+-- Preserve observations made before a dispute, but do not admit new ones
+-- while it is unresolved. Serialize against receipt checks for this tenant.
+CREATE FUNCTION check_outcome_dispute() RETURNS trigger LANGUAGE plpgsql
+SET search_path=pg_catalog,rkv,pg_temp AS $$
+BEGIN
+  IF NEW.tenant IS DISTINCT FROM my_tenant() OR current_setting('transaction_isolation') <> 'read committed'
+    THEN RAISE EXCEPTION 'invalid scope or isolation' USING ERRCODE='42501'; END IF;
+  PERFORM pg_advisory_xact_lock(hashtextextended('receipt:'||NEW.tenant,0));
+  IF EXISTS (SELECT FROM dispute WHERE tenant=NEW.tenant AND action_id=NEW.action_id) THEN
+    RAISE EXCEPTION 'Disputed receipt requires manual review' USING ERRCODE='23514';
+  END IF;
+  RETURN NEW;
+END $$;
+CREATE TRIGGER guard_outcome BEFORE INSERT ON outcome
+  FOR EACH ROW EXECUTE FUNCTION check_outcome_dispute();
+
 CREATE VIEW trusted_outcome WITH (security_invoker=true) AS
  SELECT o.* FROM outcome o WHERE NOT EXISTS
  (SELECT FROM dispute d WHERE d.tenant=o.tenant AND d.action_id=o.action_id);
