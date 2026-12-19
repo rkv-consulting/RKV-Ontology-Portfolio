@@ -1,0 +1,39 @@
+name: RKV rehearsal
+on:
+  push:
+    branches: [codex/rkv-phase2-team]
+  pull_request:
+    paths:
+      - 'adapters/**'
+      - 'demo/core.js'
+      - 'lab/matrix.cjs'
+      - 'lab/pilot.cjs'
+      - 'examples/visits/**'
+      - 'team/t3-host.cjs'
+      - '.github/workflows/phase2-evidence.yml'
+permissions:
+  contents: read
+concurrency:
+  group: rkv-rehearsal-${{ github.event.pull_request.head.sha || github.sha }}
+  cancel-in-progress: false
+jobs:
+  rehearsal:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Validate scoped visits, team launcher and benchmark assertions
+        run: node --test tests/visits-contract.test.cjs tests/t3-host.test.cjs tests/matrix.test.cjs
+      - name: Repeat all five synthetic sectors at 250, 10k and 100k
+        run: |
+          node lab/matrix.cjs > "$RUNNER_TEMP/matrix.json"
+          node -e "const r=require(process.argv[1]); require('node:assert/strict')(r.verified && r.cases.length===15 && r.cases.every(c=>c.runs.length===2)); console.log(r.limits)" "$RUNNER_TEMP/matrix.json"
+      - name: Prove recovery after an interrupted local ticket write
+        run: |
+          node lab/pilot.cjs "$RUNNER_TEMP/rkv-batch" 10000
+          node -e "const m=require(process.argv[1]).metrics; require('node:assert/strict')(m.requests===142 && m.approvalCount===25 && m.receiptCount===25 && m.ticketPosts===25 && m.ticketLookups===25 && m.crashRecovered)" "$RUNNER_TEMP/rkv-batch/report.json"

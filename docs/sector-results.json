@@ -1,0 +1,1105 @@
+{
+  "machine": {
+    "node": "v24.24.0",
+    "platform": "linux",
+    "arch": "x64",
+    "cpu": "INTEL(R) XEON(R) PLATINUM 8573C",
+    "availableParallelism": 9,
+    "totalMemoryMiB": 9967
+  },
+  "settings": {
+    "seed": 42,
+    "resource": "R1",
+    "tenant": "demo",
+    "hours": 24,
+    "risk": 20,
+    "margin": 40,
+    "recovery": 50,
+    "costUsd": {
+      "commerce": 12,
+      "service": 30,
+      "software": 25,
+      "manufacturing": 80,
+      "advisory": 60
+    },
+    "capacity": 25,
+    "maxHeapMiB": 768,
+    "timeoutMs": 60000
+  },
+  "measurement": "Two fresh sequential Node processes per case. elapsedMs covers synthetic generation, validation, grouping and planning. Peak process RSS in KiB includes startup through planning. Both exclude the second verification pass.",
+  "checks": "Each pass replays the same generator, verifies affected items, classifications, integer cents, customer totals, ticket holds, ranked capacity and modeled net. Selected customers and totals must match across launches.",
+  "limits": "Synthetic engine only. These profiles share one generator and scoring logic. Record count is not company size. No connector, database, concurrent traffic, AI, ticket writes or observed business outcomes are measured.",
+  "verified": true,
+  "cases": [
+    {
+      "sector": "commerce",
+      "size": 250,
+      "result": {
+        "total": 250,
+        "unrelated": 196,
+        "closed": 12,
+        "prelate": 4,
+        "safe": 21,
+        "affected": 17,
+        "exposedCents": 1008100,
+        "customers": 15,
+        "ticketHolds": 1,
+        "eligible": 11,
+        "selected": 11,
+        "selectedCents": 875600,
+        "costCents": 13200,
+        "netCents": 21824,
+        "customerIds": [
+          "C000057",
+          "C000069",
+          "C000016",
+          "C000046",
+          "C000053",
+          "C000001",
+          "C000018",
+          "C000026",
+          "C000078",
+          "C000084",
+          "C000034"
+        ]
+      },
+      "runs": [
+        {
+          "elapsedMs": 5.34,
+          "peakRssKiB": 35124
+        },
+        {
+          "elapsedMs": 3.22,
+          "peakRssKiB": 35380
+        }
+      ]
+    },
+    {
+      "sector": "service",
+      "size": 250,
+      "result": {
+        "total": 250,
+        "unrelated": 196,
+        "closed": 12,
+        "prelate": 4,
+        "safe": 16,
+        "affected": 22,
+        "exposedCents": 2173700,
+        "customers": 17,
+        "ticketHolds": 1,
+        "eligible": 11,
+        "selected": 11,
+        "selectedCents": 1652600,
+        "costCents": 33000,
+        "netCents": 33104,
+        "customerIds": [
+          "C000016",
+          "C000046",
+          "C000057",
+          "C000058",
+          "C000069",
+          "C000053",
+          "C000001",
+          "C000018",
+          "C000026",
+          "C000078",
+          "C000084"
+        ]
+      },
+      "runs": [
+        {
+          "elapsedMs": 3.37,
+          "peakRssKiB": 35252
+        },
+        {
+          "elapsedMs": 6.7,
+          "peakRssKiB": 35380
+        }
+      ]
+    },
+    {
+      "sector": "software",
+      "size": 250,
+      "result": {
+        "total": 250,
+        "unrelated": 196,
+        "closed": 12,
+        "prelate": 4,
+        "safe": 12,
+        "affected": 26,
+        "exposedCents": 2899800,
+        "customers": 20,
+        "ticketHolds": 1,
+        "eligible": 16,
+        "selected": 16,
+        "selectedCents": 2487600,
+        "costCents": 40000,
+        "netCents": 59504,
+        "customerIds": [
+          "C000016",
+          "C000046",
+          "C000035",
+          "C000057",
+          "C000058",
+          "C000069",
+          "C000053",
+          "C000031",
+          "C000001",
+          "C000018",
+          "C000026",
+          "C000078",
+          "C000084",
+          "C000064",
+          "C000034",
+          "C000025"
+        ]
+      },
+      "runs": [
+        {
+          "elapsedMs": 7.83,
+          "peakRssKiB": 35328
+        },
+        {
+          "elapsedMs": 6.38,
+          "peakRssKiB": 35456
+        }
+      ]
+    },
+    {
+      "sector": "manufacturing",
+      "size": 250,
+      "result": {
+        "total": 250,
+        "unrelated": 196,
+        "closed": 12,
+        "prelate": 2,
+        "safe": 29,
+        "affected": 11,
+        "exposedCents": 3461500,
+        "customers": 10,
+        "ticketHolds": 1,
+        "eligible": 7,
+        "selected": 7,
+        "selectedCents": 3065400,
+        "costCents": 56000,
+        "netCents": 66616,
+        "customerIds": [
+          "C000018",
+          "C000010",
+          "C000046",
+          "C000001",
+          "C000026",
+          "C000078",
+          "C000034"
+        ]
+      },
+      "runs": [
+        {
+          "elapsedMs": 6.46,
+          "peakRssKiB": 35328
+        },
+        {
+          "elapsedMs": 6.27,
+          "peakRssKiB": 35636
+        }
+      ]
+    },
+    {
+      "sector": "advisory",
+      "size": 250,
+      "result": {
+        "total": 250,
+        "unrelated": 196,
+        "closed": 12,
+        "prelate": 4,
+        "safe": 23,
+        "affected": 15,
+        "exposedCents": 3839200,
+        "customers": 14,
+        "ticketHolds": 1,
+        "eligible": 10,
+        "selected": 10,
+        "selectedCents": 3305400,
+        "costCents": 60000,
+        "netCents": 72216,
+        "customerIds": [
+          "C000057",
+          "C000069",
+          "C000016",
+          "C000046",
+          "C000053",
+          "C000001",
+          "C000018",
+          "C000026",
+          "C000078",
+          "C000034"
+        ]
+      },
+      "runs": [
+        {
+          "elapsedMs": 1.97,
+          "peakRssKiB": 35504
+        },
+        {
+          "elapsedMs": 3.98,
+          "peakRssKiB": 35376
+        }
+      ]
+    },
+    {
+      "sector": "commerce",
+      "size": 10000,
+      "result": {
+        "total": 10000,
+        "unrelated": 7965,
+        "closed": 398,
+        "prelate": 166,
+        "safe": 858,
+        "affected": 613,
+        "exposedCents": 38852800,
+        "customers": 556,
+        "ticketHolds": 59,
+        "eligible": 386,
+        "selected": 25,
+        "selectedCents": 4215700,
+        "costCents": 30000,
+        "netCents": 138628,
+        "customerIds": [
+          "C001505",
+          "C001438",
+          "C001473",
+          "C000183",
+          "C003275",
+          "C001462",
+          "C001128",
+          "C001988",
+          "C002316",
+          "C002916",
+          "C000857",
+          "C001361",
+          "C000338",
+          "C001623",
+          "C000100",
+          "C000852",
+          "C001783",
+          "C002219",
+          "C000730",
+          "C000185",
+          "C001876",
+          "C002834",
+          "C000054",
+          "C000075",
+          "C001785"
+        ]
+      },
+      "runs": [
+        {
+          "elapsedMs": 32.79,
+          "peakRssKiB": 47284
+        },
+        {
+          "elapsedMs": 34.7,
+          "peakRssKiB": 45624
+        }
+      ]
+    },
+    {
+      "sector": "service",
+      "size": 10000,
+      "result": {
+        "total": 10000,
+        "unrelated": 7965,
+        "closed": 398,
+        "prelate": 200,
+        "safe": 703,
+        "affected": 734,
+        "exposedCents": 72558900,
+        "customers": 643,
+        "ticketHolds": 69,
+        "eligible": 387,
+        "selected": 25,
+        "selectedCents": 7305200,
+        "costCents": 75000,
+        "netCents": 217208,
+        "customerIds": [
+          "C000183",
+          "C002219",
+          "C001561",
+          "C001988",
+          "C001505",
+          "C001438",
+          "C000646",
+          "C001128",
+          "C003059",
+          "C003275",
+          "C001462",
+          "C001754",
+          "C003313",
+          "C002316",
+          "C002916",
+          "C000857",
+          "C000338",
+          "C002339",
+          "C001361",
+          "C002331",
+          "C001623",
+          "C000100",
+          "C000852",
+          "C001292",
+          "C000730"
+        ]
+      },
+      "runs": [
+        {
+          "elapsedMs": 35.21,
+          "peakRssKiB": 46264
+        },
+        {
+          "elapsedMs": 42.26,
+          "peakRssKiB": 46656
+        }
+      ]
+    },
+    {
+      "sector": "software",
+      "size": 10000,
+      "result": {
+        "total": 10000,
+        "unrelated": 7965,
+        "closed": 398,
+        "prelate": 249,
+        "safe": 482,
+        "affected": 906,
+        "exposedCents": 98885900,
+        "customers": 785,
+        "ticketHolds": 84,
+        "eligible": 514,
+        "selected": 25,
+        "selectedCents": 9251200,
+        "costCents": 62500,
+        "netCents": 307548,
+        "customerIds": [
+          "C001998",
+          "C000569",
+          "C000183",
+          "C001613",
+          "C002219",
+          "C001561",
+          "C001988",
+          "C001505",
+          "C001438",
+          "C002624",
+          "C002267",
+          "C002605",
+          "C000190",
+          "C000646",
+          "C000750",
+          "C003275",
+          "C002262",
+          "C001462",
+          "C001754",
+          "C002756",
+          "C003059",
+          "C003313",
+          "C002003",
+          "C000692",
+          "C002316"
+        ]
+      },
+      "runs": [
+        {
+          "elapsedMs": 25.21,
+          "peakRssKiB": 46896
+        },
+        {
+          "elapsedMs": 22,
+          "peakRssKiB": 46060
+        }
+      ]
+    },
+    {
+      "sector": "manufacturing",
+      "size": 10000,
+      "result": {
+        "total": 10000,
+        "unrelated": 7965,
+        "closed": 398,
+        "prelate": 106,
+        "safe": 1121,
+        "affected": 410,
+        "exposedCents": 133000300,
+        "customers": 385,
+        "ticketHolds": 45,
+        "eligible": 258,
+        "selected": 25,
+        "selectedCents": 17365700,
+        "costCents": 200000,
+        "netCents": 494628,
+        "customerIds": [
+          "C001404",
+          "C001473",
+          "C000183",
+          "C000857",
+          "C000338",
+          "C002995",
+          "C001783",
+          "C000769",
+          "C001127",
+          "C000075",
+          "C001876",
+          "C002834",
+          "C001693",
+          "C001173",
+          "C002967",
+          "C000730",
+          "C001781",
+          "C003176",
+          "C002051",
+          "C002667",
+          "C000739",
+          "C003275",
+          "C002372",
+          "C002624",
+          "C001785"
+        ]
+      },
+      "runs": [
+        {
+          "elapsedMs": 20.1,
+          "peakRssKiB": 46848
+        },
+        {
+          "elapsedMs": 26.53,
+          "peakRssKiB": 46004
+        }
+      ]
+    },
+    {
+      "sector": "advisory",
+      "size": 10000,
+      "result": {
+        "total": 10000,
+        "unrelated": 7965,
+        "closed": 398,
+        "prelate": 138,
+        "safe": 970,
+        "affected": 529,
+        "exposedCents": 137419000,
+        "customers": 487,
+        "ticketHolds": 55,
+        "eligible": 326,
+        "selected": 25,
+        "selectedCents": 15449400,
+        "costCents": 150000,
+        "netCents": 467976,
+        "customerIds": [
+          "C001505",
+          "C001438",
+          "C001473",
+          "C000183",
+          "C003275",
+          "C001128",
+          "C000857",
+          "C001361",
+          "C000338",
+          "C001783",
+          "C000730",
+          "C001127",
+          "C001876",
+          "C002834",
+          "C000075",
+          "C000054",
+          "C001785",
+          "C000617",
+          "C001693",
+          "C001173",
+          "C001002",
+          "C003052",
+          "C003195",
+          "C000852",
+          "C001781"
+        ]
+      },
+      "runs": [
+        {
+          "elapsedMs": 21.7,
+          "peakRssKiB": 45496
+        },
+        {
+          "elapsedMs": 20.43,
+          "peakRssKiB": 46128
+        }
+      ]
+    },
+    {
+      "sector": "commerce",
+      "size": 100000,
+      "result": {
+        "total": 100000,
+        "unrelated": 79859,
+        "closed": 3972,
+        "prelate": 1430,
+        "safe": 8883,
+        "affected": 5856,
+        "exposedCents": 375268500,
+        "customers": 5031,
+        "ticketHolds": 449,
+        "eligible": 3717,
+        "selected": 25,
+        "selectedCents": 7164300,
+        "costCents": 30000,
+        "netCents": 256572,
+        "customerIds": [
+          "C016976",
+          "C031986",
+          "C015701",
+          "C011942",
+          "C012095",
+          "C007537",
+          "C023783",
+          "C029154",
+          "C012664",
+          "C016480",
+          "C001532",
+          "C017502",
+          "C006869",
+          "C015679",
+          "C022145",
+          "C024045",
+          "C001024",
+          "C015032",
+          "C004299",
+          "C030050",
+          "C007496",
+          "C025050",
+          "C012022",
+          "C017442",
+          "C029394"
+        ]
+      },
+      "runs": [
+        {
+          "elapsedMs": 202.38,
+          "peakRssKiB": 67512
+        },
+        {
+          "elapsedMs": 197.38,
+          "peakRssKiB": 67440
+        }
+      ]
+    },
+    {
+      "sector": "service",
+      "size": 100000,
+      "result": {
+        "total": 100000,
+        "unrelated": 79859,
+        "closed": 3972,
+        "prelate": 1729,
+        "safe": 7267,
+        "affected": 7173,
+        "exposedCents": 725379100,
+        "customers": 5960,
+        "ticketHolds": 521,
+        "eligible": 3845,
+        "selected": 25,
+        "selectedCents": 11606000,
+        "costCents": 75000,
+        "netCents": 389240,
+        "customerIds": [
+          "C007496",
+          "C031986",
+          "C031127",
+          "C015701",
+          "C011942",
+          "C025772",
+          "C007537",
+          "C012095",
+          "C015679",
+          "C016163",
+          "C029154",
+          "C023783",
+          "C025050",
+          "C004035",
+          "C012664",
+          "C016480",
+          "C001532",
+          "C017502",
+          "C006869",
+          "C023382",
+          "C006712",
+          "C018620",
+          "C014566",
+          "C022145",
+          "C018097"
+        ]
+      },
+      "runs": [
+        {
+          "elapsedMs": 195.91,
+          "peakRssKiB": 68060
+        },
+        {
+          "elapsedMs": 231.91,
+          "peakRssKiB": 68068
+        }
+      ]
+    },
+    {
+      "sector": "software",
+      "size": 100000,
+      "result": {
+        "total": 100000,
+        "unrelated": 79859,
+        "closed": 3972,
+        "prelate": 2276,
+        "safe": 4830,
+        "affected": 9063,
+        "exposedCents": 1023333900,
+        "customers": 7187,
+        "ticketHolds": 623,
+        "eligible": 5144,
+        "selected": 25,
+        "selectedCents": 14403400,
+        "costCents": 62500,
+        "netCents": 513636,
+        "customerIds": [
+          "C015679",
+          "C018097",
+          "C019166",
+          "C006712",
+          "C023783",
+          "C024334",
+          "C007496",
+          "C031986",
+          "C014529",
+          "C015701",
+          "C011942",
+          "C031127",
+          "C013291",
+          "C002577",
+          "C025772",
+          "C012095",
+          "C016163",
+          "C007537",
+          "C022728",
+          "C027829",
+          "C019035",
+          "C033103",
+          "C015336",
+          "C025050",
+          "C004035"
+        ]
+      },
+      "runs": [
+        {
+          "elapsedMs": 191.01,
+          "peakRssKiB": 67744
+        },
+        {
+          "elapsedMs": 179.1,
+          "peakRssKiB": 68116
+        }
+      ]
+    },
+    {
+      "sector": "manufacturing",
+      "size": 100000,
+      "result": {
+        "total": 100000,
+        "unrelated": 79859,
+        "closed": 3972,
+        "prelate": 940,
+        "safe": 11417,
+        "affected": 3812,
+        "exposedCents": 1222941000,
+        "customers": 3434,
+        "ticketHolds": 314,
+        "eligible": 2294,
+        "selected": 25,
+        "selectedCents": 28907400,
+        "costCents": 200000,
+        "netCents": 956296,
+        "customerIds": [
+          "C011942",
+          "C012095",
+          "C029154",
+          "C029941",
+          "C030050",
+          "C020538",
+          "C021347",
+          "C015701",
+          "C012726",
+          "C011280",
+          "C024017",
+          "C017940",
+          "C014967",
+          "C005132",
+          "C000443",
+          "C006883",
+          "C025481",
+          "C006266",
+          "C019277",
+          "C031986",
+          "C022123",
+          "C012069",
+          "C013791",
+          "C028410",
+          "C022030"
+        ]
+      },
+      "runs": [
+        {
+          "elapsedMs": 162.38,
+          "peakRssKiB": 66420
+        },
+        {
+          "elapsedMs": 437.7,
+          "peakRssKiB": 67124
+        }
+      ]
+    },
+    {
+      "sector": "advisory",
+      "size": 100000,
+      "result": {
+        "total": 100000,
+        "unrelated": 79859,
+        "closed": 3972,
+        "prelate": 1227,
+        "safe": 9991,
+        "affected": 4951,
+        "exposedCents": 1290717600,
+        "customers": 4364,
+        "ticketHolds": 406,
+        "eligible": 3003,
+        "selected": 25,
+        "selectedCents": 26015300,
+        "costCents": 150000,
+        "netCents": 890612,
+        "customerIds": [
+          "C016976",
+          "C015701",
+          "C011942",
+          "C012095",
+          "C029154",
+          "C001532",
+          "C017502",
+          "C001024",
+          "C006048",
+          "C004299",
+          "C030050",
+          "C021347",
+          "C027210",
+          "C019929",
+          "C011280",
+          "C007948",
+          "C024017",
+          "C014941",
+          "C028267",
+          "C017940",
+          "C014217",
+          "C016163",
+          "C016603",
+          "C029941",
+          "C015528"
+        ]
+      },
+      "runs": [
+        {
+          "elapsedMs": 170.64,
+          "peakRssKiB": 67352
+        },
+        {
+          "elapsedMs": 173.29,
+          "peakRssKiB": 67836
+        }
+      ]
+    },
+    {
+      "sector": "commerce",
+      "size": 1000000,
+      "result": {
+        "total": 1000000,
+        "unrelated": 800493,
+        "closed": 39902,
+        "prelate": 14361,
+        "safe": 87999,
+        "affected": 57245,
+        "exposedCents": 3710177600,
+        "customers": 39844,
+        "ticketHolds": 3649,
+        "eligible": 30927,
+        "selected": 25,
+        "selectedCents": 10890100,
+        "costCents": 30000,
+        "netCents": 405604,
+        "customerIds": [
+          "C299461",
+          "C311558",
+          "C066562",
+          "C049782",
+          "C198095",
+          "C249383",
+          "C190458",
+          "C118288",
+          "C180680",
+          "C014739",
+          "C255611",
+          "C243908",
+          "C239388",
+          "C035344",
+          "C114636",
+          "C068089",
+          "C128877",
+          "C157933",
+          "C065094",
+          "C072910",
+          "C000063",
+          "C147621",
+          "C073088",
+          "C289486",
+          "C192818"
+        ]
+      },
+      "runs": [
+        {
+          "elapsedMs": 3067.83,
+          "peakRssKiB": 256724
+        },
+        {
+          "elapsedMs": 2734.21,
+          "peakRssKiB": 270948
+        }
+      ]
+    },
+    {
+      "sector": "service",
+      "size": 1000000,
+      "result": {
+        "total": 1000000,
+        "unrelated": 800493,
+        "closed": 39902,
+        "prelate": 17495,
+        "safe": 72433,
+        "affected": 69677,
+        "exposedCents": 7108627600,
+        "customers": 45061,
+        "ticketHolds": 4102,
+        "eligible": 31989,
+        "selected": 25,
+        "selectedCents": 18185500,
+        "costCents": 75000,
+        "netCents": 652420,
+        "customerIds": [
+          "C118288",
+          "C087187",
+          "C250495",
+          "C183556",
+          "C311558",
+          "C201229",
+          "C095398",
+          "C299461",
+          "C325542",
+          "C047581",
+          "C066562",
+          "C093794",
+          "C215272",
+          "C049782",
+          "C180680",
+          "C015533",
+          "C072910",
+          "C198095",
+          "C309675",
+          "C249383",
+          "C114636",
+          "C190458",
+          "C219058",
+          "C034216",
+          "C272091"
+        ]
+      },
+      "runs": [
+        {
+          "elapsedMs": 2645.26,
+          "peakRssKiB": 263904
+        },
+        {
+          "elapsedMs": 2620.52,
+          "peakRssKiB": 266328
+        }
+      ]
+    },
+    {
+      "sector": "software",
+      "size": 1000000,
+      "result": {
+        "total": 1000000,
+        "unrelated": 800493,
+        "closed": 39902,
+        "prelate": 22407,
+        "safe": 48156,
+        "affected": 89042,
+        "exposedCents": 10182265300,
+        "customers": 51744,
+        "ticketHolds": 4718,
+        "eligible": 40428,
+        "selected": 25,
+        "selectedCents": 23201600,
+        "costCents": 62500,
+        "netCents": 865564,
+        "customerIds": [
+          "C118288",
+          "C240002",
+          "C199226",
+          "C250495",
+          "C092742",
+          "C309597",
+          "C173403",
+          "C212374",
+          "C066344",
+          "C183142",
+          "C081498",
+          "C126042",
+          "C274848",
+          "C193889",
+          "C263266",
+          "C087187",
+          "C066760",
+          "C000200",
+          "C310548",
+          "C017613",
+          "C153926",
+          "C183556",
+          "C156326",
+          "C240182",
+          "C208269"
+        ]
+      },
+      "runs": [
+        {
+          "elapsedMs": 2486.37,
+          "peakRssKiB": 275732
+        },
+        {
+          "elapsedMs": 2874.69,
+          "peakRssKiB": 276516
+        }
+      ]
+    },
+    {
+      "sector": "manufacturing",
+      "size": 1000000,
+      "result": {
+        "total": 1000000,
+        "unrelated": 800493,
+        "closed": 39902,
+        "prelate": 9333,
+        "safe": 112838,
+        "affected": 37434,
+        "exposedCents": 12228504900,
+        "customers": 29316,
+        "ticketHolds": 2718,
+        "eligible": 20949,
+        "selected": 25,
+        "selectedCents": 46889900,
+        "costCents": 200000,
+        "netCents": 1675596,
+        "customerIds": [
+          "C281156",
+          "C014739",
+          "C239388",
+          "C235024",
+          "C277110",
+          "C241489",
+          "C290496",
+          "C180680",
+          "C083263",
+          "C049782",
+          "C114636",
+          "C299084",
+          "C250037",
+          "C289643",
+          "C215311",
+          "C137881",
+          "C098216",
+          "C301288",
+          "C097204",
+          "C263266",
+          "C331471",
+          "C178558",
+          "C104482",
+          "C104820",
+          "C289486"
+        ]
+      },
+      "runs": [
+        {
+          "elapsedMs": 2401.97,
+          "peakRssKiB": 258028
+        },
+        {
+          "elapsedMs": 2354.4,
+          "peakRssKiB": 259448
+        }
+      ]
+    },
+    {
+      "sector": "advisory",
+      "size": 1000000,
+      "result": {
+        "total": 1000000,
+        "unrelated": 800493,
+        "closed": 39902,
+        "prelate": 12142,
+        "safe": 98709,
+        "affected": 48754,
+        "exposedCents": 12879989500,
+        "customers": 35734,
+        "ticketHolds": 3265,
+        "eligible": 26311,
+        "selected": 25,
+        "selectedCents": 41508600,
+        "costCents": 150000,
+        "netCents": 1510344,
+        "customerIds": [
+          "C299461",
+          "C311558",
+          "C249383",
+          "C190458",
+          "C014739",
+          "C239388",
+          "C114636",
+          "C073088",
+          "C138219",
+          "C289486",
+          "C235024",
+          "C290496",
+          "C015927",
+          "C215311",
+          "C255611",
+          "C197442",
+          "C147621",
+          "C150516",
+          "C180680",
+          "C068089",
+          "C066562",
+          "C281156",
+          "C187206",
+          "C275266",
+          "C049782"
+        ]
+      },
+      "runs": [
+        {
+          "elapsedMs": 2874.65,
+          "peakRssKiB": 262016
+        },
+        {
+          "elapsedMs": 2667.25,
+          "peakRssKiB": 250696
+        }
+      ]
+    }
+  ]
+}

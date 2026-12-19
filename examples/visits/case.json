@@ -1,0 +1,298 @@
+{
+  "name": "RKV Phase 2 field-service acceptance case",
+  "base": "20c3daff787ffd35d674d4727320de72abd7be4b",
+  "scope": "Synthetic example. The hand-mapped rows and forecast were checked with the current engine. This fixture does not implement or test the future adapter until it is passed to mapVisits.",
+  "input": {
+    "visits": [
+      {
+        "tenant": "demo",
+        "visitId": "V1",
+        "customerId": "C1",
+        "technicianId": "TECH1",
+        "status": "scheduled",
+        "technicianAvailable": false,
+        "coverage": "partial",
+        "plannedAt": "2026-12-20T23:00:00.000Z",
+        "dueAt": "2026-12-21T01:00:00.000Z",
+        "amountCents": 120000,
+        "ticketOpen": false
+      },
+      {
+        "tenant": "demo",
+        "visitId": "V2",
+        "customerId": "C2",
+        "technicianId": "TECH1",
+        "status": "scheduled",
+        "technicianAvailable": false,
+        "coverage": "none",
+        "plannedAt": "2026-12-20T23:00:00.000Z",
+        "dueAt": "2026-12-21T02:00:00.000Z",
+        "amountCents": 90000,
+        "ticketOpen": true
+      },
+      {
+        "tenant": "demo",
+        "visitId": "V3",
+        "customerId": "C3",
+        "technicianId": "TECH1",
+        "status": "scheduled",
+        "technicianAvailable": false,
+        "coverage": "none",
+        "plannedAt": "2026-12-20T23:00:00.000Z",
+        "dueAt": "2026-12-21T01:00:00.000Z",
+        "amountCents": 60000,
+        "ticketOpen": false
+      },
+      {
+        "tenant": "demo",
+        "visitId": "V4",
+        "customerId": "C4",
+        "technicianId": "TECH1",
+        "status": "scheduled",
+        "technicianAvailable": false,
+        "coverage": "none",
+        "plannedAt": "2026-12-20T23:00:00.000Z",
+        "dueAt": "2026-12-21T03:00:00.000Z",
+        "amountCents": 100000,
+        "ticketOpen": false
+      },
+      {
+        "tenant": "demo",
+        "visitId": "V5",
+        "customerId": "C5",
+        "technicianId": "TECH1",
+        "status": "scheduled",
+        "technicianAvailable": false,
+        "coverage": "full",
+        "plannedAt": "2026-12-20T23:00:00.000Z",
+        "dueAt": "2026-12-21T01:00:00.000Z",
+        "amountCents": 130000,
+        "ticketOpen": false
+      },
+      {
+        "tenant": "demo",
+        "visitId": "V6",
+        "customerId": "C6",
+        "technicianId": "TECH2",
+        "status": "scheduled",
+        "technicianAvailable": false,
+        "coverage": "none",
+        "plannedAt": "2026-12-20T23:00:00.000Z",
+        "dueAt": "2026-12-21T01:00:00.000Z",
+        "amountCents": 140000,
+        "ticketOpen": false
+      },
+      {
+        "tenant": "demo",
+        "visitId": "V7",
+        "customerId": "C7",
+        "technicianId": "TECH1",
+        "status": "cancelled",
+        "technicianAvailable": false,
+        "coverage": "none",
+        "plannedAt": "2026-12-20T23:00:00.000Z",
+        "dueAt": "2026-12-21T01:00:00.000Z",
+        "amountCents": 140000,
+        "ticketOpen": false
+      },
+      {
+        "tenant": "demo",
+        "visitId": "V8",
+        "customerId": "C8",
+        "technicianId": "TECH1",
+        "status": "scheduled",
+        "technicianAvailable": true,
+        "coverage": "none",
+        "plannedAt": "2026-12-20T23:00:00.000Z",
+        "dueAt": "2026-12-21T01:00:00.000Z",
+        "amountCents": 140000,
+        "ticketOpen": false
+      },
+      {
+        "tenant": "demo",
+        "visitId": "V9",
+        "customerId": "C9",
+        "technicianId": "TECH1",
+        "status": "completed",
+        "technicianAvailable": false,
+        "coverage": "none",
+        "plannedAt": "2026-12-20T23:00:00.000Z",
+        "dueAt": "2026-12-21T01:00:00.000Z",
+        "amountCents": 140000,
+        "ticketOpen": false
+      }
+    ],
+    "tenant": "demo",
+    "origin": "2026-12-20T00:00:00.000Z"
+  },
+  "expectedRows": [
+    {
+      "tenant": "demo",
+      "id": "V1",
+      "customer": "C1",
+      "resource": "TECH1",
+      "planned": 23,
+      "due": 25,
+      "amount": 120000,
+      "state": "open",
+      "ticket": false
+    },
+    {
+      "tenant": "demo",
+      "id": "V2",
+      "customer": "C2",
+      "resource": "TECH1",
+      "planned": 23,
+      "due": 26,
+      "amount": 90000,
+      "state": "open",
+      "ticket": true
+    },
+    {
+      "tenant": "demo",
+      "id": "V3",
+      "customer": "C3",
+      "resource": "TECH1",
+      "planned": 23,
+      "due": 25,
+      "amount": 60000,
+      "state": "open",
+      "ticket": false
+    },
+    {
+      "tenant": "demo",
+      "id": "V4",
+      "customer": "C4",
+      "resource": "TECH1",
+      "planned": 23,
+      "due": 27,
+      "amount": 100000,
+      "state": "open",
+      "ticket": false
+    },
+    {
+      "tenant": "demo",
+      "id": "V6",
+      "customer": "C6",
+      "resource": "TECH2",
+      "planned": 23,
+      "due": 25,
+      "amount": 140000,
+      "state": "open",
+      "ticket": false
+    }
+  ],
+  "assessment": {
+    "pin": {
+      "time_origin": "2026-12-20T00:00:00.000Z"
+    },
+    "asOf": 1797804000000,
+    "validUntil": 1797807600000
+  },
+  "scenario": {
+    "sector": "service",
+    "incident": "crew-001",
+    "resource": "TECH1",
+    "overrides": {
+      "hours": 4
+    }
+  },
+  "expectedForecast": {
+    "affectedVisits": 3,
+    "exposureCents": 270000,
+    "eligibleCustomers": [
+      "C1"
+    ],
+    "heldCustomers": [
+      "C2",
+      "C3"
+    ],
+    "estimatedNetOnSelectedCents": 1800
+  },
+  "expectedSensitivity": [
+    {
+      "hours": 0,
+      "affectedVisits": 0,
+      "exposureCents": 0,
+      "eligibleCustomers": [],
+      "heldCustomers": [],
+      "estimatedNetOnSelectedCents": 0
+    },
+    {
+      "hours": 1,
+      "affectedVisits": 0,
+      "exposureCents": 0,
+      "eligibleCustomers": [],
+      "heldCustomers": [],
+      "estimatedNetOnSelectedCents": 0
+    },
+    {
+      "hours": 2,
+      "affectedVisits": 0,
+      "exposureCents": 0,
+      "eligibleCustomers": [],
+      "heldCustomers": [],
+      "estimatedNetOnSelectedCents": 0
+    },
+    {
+      "hours": 3,
+      "affectedVisits": 2,
+      "exposureCents": 180000,
+      "eligibleCustomers": [
+        "C1"
+      ],
+      "heldCustomers": [
+        "C3"
+      ],
+      "estimatedNetOnSelectedCents": 1800
+    },
+    {
+      "hours": 4,
+      "affectedVisits": 3,
+      "exposureCents": 270000,
+      "eligibleCustomers": [
+        "C1"
+      ],
+      "heldCustomers": [
+        "C2",
+        "C3"
+      ],
+      "estimatedNetOnSelectedCents": 1800
+    },
+    {
+      "hours": 5,
+      "affectedVisits": 4,
+      "exposureCents": 370000,
+      "eligibleCustomers": [
+        "C1",
+        "C4"
+      ],
+      "heldCustomers": [
+        "C2",
+        "C3"
+      ],
+      "estimatedNetOnSelectedCents": 2800
+    },
+    {
+      "hours": 6,
+      "affectedVisits": 4,
+      "exposureCents": 370000,
+      "eligibleCustomers": [
+        "C1",
+        "C4"
+      ],
+      "heldCustomers": [
+        "C2",
+        "C3"
+      ],
+      "estimatedNetOnSelectedCents": 2800
+    }
+  ],
+  "negativeChecks": [
+    "Change any tenant, including on a cancelled visit, to other. Reject the full batch.",
+    "Duplicate V1, or insert a fractional-hour timestamp, fractional cents, negative cents or unknown status. Reject each batch.",
+    "Supply inconsistent ticketOpen flags on the same customer in the mapped visits. The integrated workflow must block.",
+    "Omitting the incident resource in the current engine silently defaults to R1. The new integration must require an explicit resource.",
+    "At 22:45 UTC the review window closes. No customer is eligible."
+  ]
+}

@@ -2,6 +2,12 @@
 
 A forward deployed engineering project for investigating delays, identifying affected customers and verifying internal tasks. The examples are fictional. No live accounts, messages, refunds or dispatches are connected.
 
+## Phase 2 engineering team
+
+Start with [the T3 launcher](team/T3-HOST.md) and [the iteration log](team/ITERATIONS.md). Use a supervised T3 host for interactive work. The scheduled coding task works separately on the draft GitHub branch. Do not assign the same changes to a second scheduler.
+
+Run `node --test` to check the combined code. Test [the field service case](examples/visits/case.json) with `node --test tests/visits-contract.test.cjs`. Run `node lab/matrix.cjs` for the local five-sector engine benchmark, or add `--million` on a machine with adequate memory. See [the measured runs](docs/sector-results.json). The HTTP pilot below has a separate 10,000-record cap.
+
 ## Run the persistent batch pilot
 
 On Node 24, choose a fresh output path, then open `runs/pilot/report.html`. This demonstration deliberately stops a separate local ticket server after its first database commit and verifies delivery after restart. The default clock, data, model responses and approvals are synthetic.
@@ -12,7 +18,7 @@ node lab/pilot.cjs runs/pilot 10000
 node --test
 ```
 
-[Measured results and limits](docs/PILOT-V2.md) · [PostgreSQL bridge](postgres/README.md) · [Worker permissions](docs/AGENT-POLICY.md) · [Set up Hermes, Claude Code and Codex](team/README.md)
+[Measured results and limits](docs/PILOT-V2.md) · [PostgreSQL bridge](postgres/README.md) · [Worker permissions](docs/AGENT-POLICY.md) · [Set up T3 Code](team/T3-HOST.md)
 
 ## Reproduce a decision
 

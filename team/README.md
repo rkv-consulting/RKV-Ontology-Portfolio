@@ -1,5 +1,7 @@
 # RKV coding team on one machine
 
+**Archived Kanban exercise.** The visits implementation and tests already exist on the Phase 2 team branch. Use [T3 setup](T3-HOST.md) and [the current work log](ITERATIONS.md). Do not enqueue the historical visits cards alongside another scheduler. The following describes the original task contract and alternative setup.
+
 Use one always-on Mac or Linux host and a dedicated unprivileged account. Hermes schedules work and holds the conversation about each task. Claude Code writes a patch. A separate Hermes profile writes tests. Codex CLI reviews both patches. GitHub carries reviewed changes back to ChatGPT. The CLI workers start their own sessions. This setup cannot import your open chats or wake this ChatGPT thread in the background.
 
 ## 1. Prepare the host once
