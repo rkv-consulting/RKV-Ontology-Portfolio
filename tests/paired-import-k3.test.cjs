@@ -115,6 +115,7 @@ function offline(t) {
         ...(f==='orders'&&{expected_total_cents:m.expected_total_cents}),fast_path:true});
     }
     if(url.pathname===(m.feed==='orders'?'/commitments':'/accounts')) {
+      if(feed.beforePage) await feed.beforePage(Number(url.searchParams.get('cursor')??0));
       // Connection drops after the manifest was served: a half-read pair.
       if(interrupt[origin]===true) throw TypeError('fetch failed: simulated connection reset');
       const offset=Number(url.searchParams.get('cursor')??0), limit=Number(url.searchParams.get('limit')??100);
@@ -471,4 +472,162 @@ test('a missing linked account counts once for coalesced refreshes',async t=>{
   assert.equal(env.head(),v1);
   assert.deepEqual(env.store.rejections(),{...ZERO,malformed_feed:1});
   assert.equal(env.writes,0);
+});
+
+// S06-05/06/07 mixed pair: the regenerated B manifest is honest, but the order
+// pages carry a stale C9 copy of K3 (duplicate ID) and drop K4 (missing ID).
+// The count still matches the manifest, so only ID-level checks can see it.
+const DUP_MSG='orders sent K3 more than once', MISSING_MSG='orders incomplete, missing K4';
+function mixedOrders(env,{duplicate=true,missing=true}={}) {
+  env.links.set('K3','C7');
+  env.at(T1);
+  const feed=ordersFeed('b',T1,ORDERS_B,{changed:['K3']});
+  const staleK3=ordersFeed('a',T0,ORDERS_A).items.find(x=>x.order_id==='K3');
+  let items=feed.items;
+  if(missing) items=items.filter(x=>x.order_id!=='K4');
+  if(duplicate) items=[...items,staleK3];
+  env.net.state[ORDERS]={manifest:feed.manifest,items};
+  env.net.state[SUPPORT]=supportFeed('b',T1);
+  return items;
+}
+const exactly=(code,message)=>e=>e?.name==='FeedProblem' && e.code===code && e.message===message;
+function deferredOnV1(env,{v1,c9,c7},baseline) {
+  assert.equal(env.head(),v1,'trusted head must not move');
+  assert.deepEqual(counts(env.storeFile),baseline,'no partial snapshot rows');
+  assert.deepEqual(env.store.load('demo',v1).rows,EXPECTED_A);
+  for(const key of [c9,c7]) {assert.equal(env.state(key),'QUEUED');assert.equal(env.events(key).at(-1),'DEFERRED');}
+  assert.equal(env.writes,0);
+}
+async function reconstructB(env,{v1,c9,c7}) {
+  env.net.state[ORDERS]=ordersFeed('b',T1,ORDERS_B,{changed:['K3']});
+  env.net.state[SUPPORT]=supportFeed('b',T1);
+  env.net.interrupt[ORDERS]=env.net.interrupt[SUPPORT]=false;
+  env.restart();
+  assert.equal(env.head(),v1,'restart alone does not move the head');
+  assert.deepEqual(await env.queue.dispatchBatch('dispatch',[c9,c7]),['BLOCKED','BLOCKED']);
+  const v2=env.head();
+  assert.notEqual(v2,v1);
+  assert.deepEqual(env.store.load('demo',v2).rows,EXPECTED_B);
+  assert.deepEqual(env.store.load('demo',v1).rows,EXPECTED_A,'history is immutable');
+  assert.deepEqual(env.store.trace('demo',v2,'C7').map(x=>x.id),['K1','K3','K5','K6','K9']);
+  assert.deepEqual(env.store.trace('demo',v2,'C1').map(x=>x.id),['K4'],'missing ID restored');
+  assert.equal(env.sync.metrics().imports,1);
+  for(const key of [c9,c7]) assert.equal(env.state(key),'BLOCKED','old V1 approvals stay dead');
+  assert.equal(env.writes,0);
+  return v2;
+}
+
+test('mixed-pair oracle: duplicate K3 and missing K4 keep the promised count but not the promised IDs',()=>{
+  const env={links:new Map(),at(){},net:{state:{}}};
+  const mixed=mixedOrders(env), m=env.net.state[ORDERS].manifest;
+  assert.equal(mixed.length,m.expected_count,'count alone cannot detect the mixed fault');
+  assert.deepEqual(m.expected_ids,['K1','K2','K3','K4','K5','K6','K7','K8','K9']);
+  assert.deepEqual(mixed.map(x=>x.order_id).filter((id,i,a)=>a.indexOf(id)!==i),['K3']);
+  assert.deepEqual(m.expected_ids.filter(id=>!mixed.some(x=>x.order_id===id)),['K4']);
+  assert.deepEqual(mixed.filter(x=>x.order_id==='K3').map(x=>x.customer_id),['C7','C9'],'fresh and stale K3');
+  assert.equal(mixedOrders(env,{missing:false}).length,10);
+  assert.equal(mixedOrders(env,{duplicate:false}).length,8);
+});
+
+test('mixed pair: simultaneous duplicate and missing IDs fail fast on the duplicate, each fault isolates to its exact ID, healthy B reconstructs after restart',async t=>{
+  const env=lab(t);
+  const approved=await approvedOnA(env), {c9,c7}=approved;
+  const baseline=counts(env.storeFile);
+  const steps=[
+    [{},'duplicate_record',DUP_MSG],                       // both at once: first fault only
+    [{missing:false},'duplicate_record',DUP_MSG],          // duplicate isolated
+    [{duplicate:false},'missing_record',MISSING_MSG]];     // missing isolated
+  for(const [i,[faults,code,message]] of steps.entries()) {
+    mixedOrders(env,faults);
+    let seen;
+    await assert.rejects(env.queue.dispatchBatch('dispatch',[c9,c7]),e=>{seen=e;return exactly(code,message)(e);});
+    // Fail-fast: the other ID never appears in the named problem.
+    assert.ok(!seen.message.includes(code==='duplicate_record'?'K4':'K3'),'only the first fault is named');
+    deferredOnV1(env,approved,baseline);
+    assert.deepEqual(env.store.rejections(),{...ZERO,malformed_feed:2*i+1});
+    await assert.rejects(env.sync.read(),exactly(code,message),'a direct read refuses V1 evidence too');
+    assert.deepEqual(env.store.rejections(),{...ZERO,malformed_feed:2*i+2},'each counted failure adds one');
+    env.restart();
+    assert.deepEqual(env.store.rejections(),{...ZERO,malformed_feed:2*i+2},'counter survives restart');
+    assert.equal(env.head(),approved.v1);
+  }
+  await reconstructB(env,approved);
+  assert.deepEqual(env.store.rejections(),{...ZERO,malformed_feed:6},'healthy import adds no evidence');
+  await assert.rejects(env.queue.propose('propose','C7'),/Changed intent needs reconciliation/);
+  assert.equal(env.writes,0);
+});
+
+for(const first of ['orders reset','support reset','orders duplicate'])
+test(`mixed pair: ${first} surfaces first, preserves V1 and reconstructs after restart`,async t=>{
+  const env=lab(t);
+  const approved=await approvedOnA(env), {c9,c7}=approved;
+  const baseline=counts(env.storeFile);
+  mixedOrders(env);
+  const transient=first!=='orders duplicate';
+  if(first==='orders reset') {
+    env.net.interrupt[ORDERS]='late';
+    await assert.rejects(env.queue.dispatchBatch('dispatch',[c9,c7]),/simulated second page reset/);
+  } else {
+    // Park both failing pages before releasing either response. The second
+    // failure must not replace the first error or add a second rejection.
+    const ready=Promise.withResolvers(), release=Promise.withResolvers();
+    const parked=new Set();
+    const winner=transient?SUPPORT:ORDERS;
+    for(const side of [ORDERS,SUPPORT]) {
+      env.net.state[side].beforePage=async offset=>{
+        if(offset!==(side===ORDERS?8:0)) return;
+        parked.add(side);
+        if(parked.size===2) ready.resolve();
+        await ready.promise;
+        if(side!==winner) await release.promise;
+      };
+    }
+    env.net.interrupt[SUPPORT]=true;
+    try {
+      await assert.rejects(env.queue.dispatchBatch('dispatch',[c9,c7]),
+        transient?/simulated connection reset/:exactly('duplicate_record',DUP_MSG));
+      assert.equal(parked.size,2);
+    } finally {
+      ready.resolve();
+      release.resolve();
+      await new Promise(resolve=>setImmediate(resolve));
+      for(const side of [ORDERS,SUPPORT]) delete env.net.state[side].beforePage;
+    }
+  }
+  deferredOnV1(env,approved,baseline);
+  assert.deepEqual(env.store.rejections(),{...ZERO,malformed_feed:transient?0:1},'transient faults are not evidence');
+  // Restart with the transport healed but the mixed fault still present.
+  env.net.interrupt[ORDERS]=env.net.interrupt[SUPPORT]=false;
+  env.restart();
+  await assert.rejects(env.queue.dispatchBatch('dispatch',[c9,c7]),exactly('duplicate_record',DUP_MSG));
+  deferredOnV1(env,approved,baseline);
+  assert.deepEqual(env.store.rejections(),{...ZERO,malformed_feed:transient?1:2});
+  await reconstructB(env,approved);
+});
+
+test('mixed support: duplicate C9 masks missing C7 until isolated, no partial K3 move',async t=>{
+  const env=lab(t);
+  const approved=await approvedOnA(env), {c9,c7}=approved;
+  const baseline=counts(env.storeFile);
+  mixedOrders(env,{missing:false,duplicate:false});
+  const support=env.net.state[SUPPORT];
+  const healthy=support.items;
+  const withoutC7=healthy.filter(x=>x.customer_id!=='C7');
+  const c9row=healthy.find(x=>x.customer_id==='C9');
+  const mixed=[...withoutC7,{...c9row}];
+  assert.equal(mixed.length,support.manifest.expected_count);
+  assert.deepEqual(mixed.map(x=>x.customer_id),['C8','C1','C9','C9']);
+  let rejected=0;
+  for(const [items,code,message] of [
+    [mixed,'duplicate_record','support sent C9 more than once'],
+    [withoutC7,'missing_record','support incomplete, missing C7'],
+    [[{...c9row},c9row,...healthy.filter(x=>x!==c9row)],'duplicate_record','support sent C9 more than once']
+  ]) {
+    support.items=items;
+    await assert.rejects(env.queue.dispatchBatch('dispatch',[c9,c7]),exactly(code,message));
+    deferredOnV1(env,approved,baseline);
+    assert.deepEqual(env.store.rejections(),{...ZERO,malformed_feed:++rejected});
+  }
+  await reconstructB(env,approved);
+  assert.deepEqual(env.store.rejections(),{...ZERO,malformed_feed:3});
 });
