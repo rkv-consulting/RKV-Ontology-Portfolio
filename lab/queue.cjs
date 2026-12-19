@@ -420,6 +420,41 @@ class ReviewQueue {
       return {key,actor,...expected};
     });
   }
+  // Read-only operator handoff for writes that may have reached the desk.
+  // Lists only the stored approved key, owner and exposure with fixed
+  // guidance. It never resends, reconciles, records events or exposes
+  // receipts, proofs, event details or outcome credit.
+  handoff(actor) {
+    this.#permission(actor,'verify');
+    this.#db.exec('BEGIN');
+    try {
+      this.#permission(actor,'verify');
+      const held=new Set(this.#db.prepare('SELECT holder AS key FROM receipt_disputes UNION SELECT claimant FROM receipt_disputes')
+        .all().map(r=>r.key));
+      const items=[];
+      for(const r of this.#db.prepare('SELECT key,proposal,state,proposer,manager FROM actions ORDER BY rowid').iterate()) {
+        const state=held.has(r.key) ? 'DISPUTED' : r.state;
+        if(!['DISPATCHING','UNKNOWN','DISPUTED'].includes(state)) continue;
+        let proposal=null;
+        try { proposal=JSON.parse(r.proposal); } catch {}
+        const p=proposal?.payload;
+        // Tenant boundary: the permission is granted for 'demo' only.
+        if(p?.tenant!=='demo' || !r.key.startsWith('demo/')) continue;
+        const approved=proposal!==null && this.#approved({...r,proposal});
+        const guidance=state==='DISPUTED'
+          ? 'Receipt claimed by more than one action. Do not resend. Manual review required. Look up '+r.key+' at the desk and compare the claimed ticket before any credit.'
+          : 'Outcome unconfirmed. Do not resend. Manual review required. Look up '+r.key+' at the desk before any further action.';
+        items.push(approved
+          ? {key:r.key,state,owner:p.owner,exposureCents:p.exposureCents,approvedEvidence:true,
+              resend:false,manualReview:true,guidance}
+          : {key:r.key,state,owner:null,exposureCents:null,approvedEvidence:false,
+              resend:false,manualReview:true,
+              guidance:'Stored approval or evidence does not match. '+guidance});
+      }
+      this.#db.exec('COMMIT');
+      return items;
+    } catch(e) { this.#db.exec('ROLLBACK'); throw e; }
+  }
   snapshot(){
     return this.#transaction(()=>{
       // Preserve the original readback and evidence. A fresh lookup cannot lift an operator hold.
