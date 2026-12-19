@@ -6,18 +6,46 @@
 
 ## One team, one integration owner
 
-The existing Mac T3 task **RKV · Synthetic build and independent trials** owns the coding queue. It is configured every 15 minutes. A tick is an opportunity to work, never permission to overlap an unfinished pass. The separate cloud task checks GitHub every four hours in read-only mode. It cannot observe unpushed Mac work or wake a sleeping laptop. Do not start a second dispatcher, Kanban daemon or cron job. [T3 scheduled tasks](https://t3.codes/docs/project-settings#scheduled-tasks-and-webhooks) and [child threads](https://t3.codes/docs/subagents) are enough for this phase.
+The active Mac Herdr session `rkv-development` coordinates the isolated synthetic work. The supervisor checks progress every five minutes and can assign eligible work after 15 minutes of verified inactivity. A running task, approval request, unresolved ownership or provider block must be reconciled before reassignment. Keep the T3 coding schedule paused. The separate four-hour cloud review checks published evidence. Do not launch a competing dispatcher.
 
 | Owner | Assignment | Authority and return |
 |---|---|---|
-| T3 Codex lead | Reconcile current SHA, outstanding reviews, progress and active work. Pick one open acceptance condition. | Reserve paths, coordinate independent verification, integrate scoped changes, run the combined suite, publish a focused PR and follow its CI. Preserve other edits. |
+| Codex integration lead | Reconcile current SHA, outstanding reviews, progress and active work. Pick one open acceptance condition. | Reserve paths, coordinate independent verification, integrate scoped changes, run the combined suite, publish a focused PR and follow its CI. Preserve other edits. |
 | Fresh Claude Code builder | Work from a synthetic contract. Produce a counterexample or implement an assigned file. | Project-only reads and writes. No personal notes or external integrations. Return assumptions, changed paths, tests and remaining failure modes. Never approve own work. |
 | Hermes A · business rules | Predict answers from the operator brief before seeing the implementation. | Verify IDs, money, ownership, time, reasons and exceptions. Keep answer keys separate from the generator. |
 | Hermes B · failure and recovery | Independently test the candidate against interruptions and conflicting evidence. | Verify permissions, exact action, receipt, restart and outcome. Maintain separate results. Run paid Hermes sessions sequentially. |
 | Cloud reviewer | Verify current PR and CI against the same commit. Reproduce high-risk failures independently where possible. | Read-only on GitHub. A substitute check must name its real runner. Missing provider evidence stays open. |
 | Founder | Receive exceptional decisions, failures requiring intervention, and milestone evidence. | No routine approvals for synthetic coding. Customer access, purchases, production release and changes to the team's authority are separate decisions. |
 
-Full access is a setting of the selected T3 parent thread. Local restrictions on a Claude child cannot protect the whole Mac. Use a dedicated unprivileged host account before entrusting it with confidential material. Do not carry personal or company records into the tests.
+Keep all work synthetic and local. Preserve existing access, approval, spending and model settings. Never include personal or customer data.
+
+## First accepted case and rollout
+
+**Next decision: accept or block `commerce/250/routine/17`.** [Draft #52](https://github.com/rkv-consulting/RKV-Ontology/pull/52) at `5101c8e293693cc07832665bbe88c7ed33105145` reproduced 240 diagnostic IDs twice. Formal coverage at that checkpoint was **0/240**. The rehearsal driver stamps the parent SHA, samples a deeper handoff and writes BLOCKED. Keep its logs intact. Supplemental fixtures and changes outside Git require a reviewed candidate and fresh runs before scoring.
+
+### What earns the first pass
+
+1. **Freeze the case.** The coordinator reconciles the [Cycle 03](CYCLE03.md) and [QA](QA-PLAN.md) prerequisites. Record the current candidate commit and tree, matching CI, generator digest, case ID, seed, two independently dated exports, effective owner ledger and a frozen independent answer key. Review the proposed extra customer, clock and amount fields explicitly. Preserve the original queue inputs and reject mixed builds.
+2. **Trace every order.** Compare all 250 unique IDs with the answer key. Track the 201 covered lines and 49 reversals individually. The supplemental fixture predicts 25 customers and 7,535,375 cents in affected orders. Check 21 eligible customer reviews and four ticket holds. Reconcile 40 exceptions to exact internal review receipts and nine to holds. Keep customer and order counts separate. A receipt proves only the internal action. Any claimed downstream outcome needs its own evidence.
+3. **Prove the controls.** Preserve both source clocks even if the maximum stays fixed. Move S0R0 from C117 to C118. Reject the stale source and old approval with zero effects. Test the corrected dated pair separately. Drop an acknowledgment after commit, reopen and reconcile by operation ID with no second creation. Check conflicting receipts, cross-tenant isolation, stale roles, duplicate effects and missing rows. Retain the failed control and the accepted neighbor.
+4. **Reproduce and adjudicate.** Codex supplies raw per-order traces, timing, memory, inputs, expected and observed ledger digests and exact safety counts from two clean processes. Independent reviewers check business expectations and recovery on the same build. Record discrepancies and the accountable decision. The builder cannot sign its own results. Missing evidence stays BLOCKED. A completed FAIL counts toward coverage and stops expansion. Only a reviewed PASS with zero safety failures and all prerequisite gates evidenced opens expansion. A file named READY FOR REVIEW cannot authorize it.
+5. **Count once.** Use [the frozen registry](trials.cjs) with a separate adjudication record per ID on the exact revision. Report completed, passed, failed, blocked and safety failures separately. Archive superseded attempts. Never rewrite historical rows, promote diagnostic passes, or count seeds twice for reruns, profiles or reviewers.
+
+### Once the first case is accepted
+
+Start the remaining work without another routine decision. Reserve each unfinished ID once. Use parallel local workers in isolated directories with one writer per path, one integration owner and one independent verification lane at a time. Keep each case's shared inventory and worker capacity intact across pages. Do not start a second scheduler.
+
+| Cumulative target | New IDs | Scope |
+|---|---:|---|
+| 1 | 1 | Accepted commerce pilot |
+| 20 | 19 | Remaining commerce cases at 250 records |
+| 80 | 60 | Field service, property and manufacturing at 250 records |
+| 160 | 80 | All four domains at 10,000 records |
+| 240 | 80 | All four domains at 100,000 records |
+
+For each new domain, establish its independent answer key and negative controls before parallel execution. Recheck urgent visibility, technician travel and capacity, lot provenance, shared stock and receiver reconciliation. Stop promotion for a safety failure, quarantine affected results, reproduce, fix, retest and obtain independent re-review. Reconcile interrupted assignments before resuming. On any revision change invalidate old acceptance and re-establish the exact candidate evidence. Report 216 and 228 as milestones and continue through all remaining IDs. Require 19/20 in each of the twelve groups at 228.
+
+**Finish and demonstrate.** Require 240 distinct passes, zero safety failures, same-head CI, reproducible PostgreSQL recovery including version 17, all stage reviews and observed human operator acceptance. Then bind the existing English operations frontend to the verified synthetic results. Hermes records five app-only examples covering commerce, property, field service, manufacturing and recovery. Show the source, agent recommendation, decision, verified effect and limitations. Check playback against the ledger before delivering the folder. No merge, deployment or live action is authorized by this plan.
 
 ## Current baseline
 
@@ -53,10 +81,10 @@ Treat D1, D2, D3, D5, the role queues, shift view and change index as **partiall
 Four domains × three sizes × five conditions × four seeds = **240 distinct trials**. Profiles are 1 site/250 rows, 5 sites/10,000 rows, and 50 sites/100,000 rows. Conditions are routine operations, a shortage, an owner change, partially conflicting records and a crash after send. Seeds are 17, 41, 73 and 101. The [registry](https://github.com/rkv-consulting/RKV-Ontology/blob/2b476f52357598e3f414509aa6481bbdf97a1ea1/team/trials.cjs) defines the IDs. Enumerating it executes zero operational trials.
 
 - Retain one adjudicated result per ID per candidate, with generator revision, input, expected and observed evidence, failure class, safety count, runtime and resource usage. A blocked run never counts toward coverage. A failed completed case contributes to coverage and remains a failure. A retry, second model opinion or unit test adds zero cases.
-- Report 216/240 completed at 90%. At 95% require at least 228/240 and 19 of 20 in every domain-size group. Follow the active task's stop rule at that milestone. Report the residual list, all failures and any unmet safety gate. A 95% coverage milestone does not establish 100% correctness.
+- Report 216/240 completed at 90%. At 95% require at least 228/240 and 19 of 20 in every domain-size group. Continue through the remaining cases. Report the residual list, all failures and any unmet safety gate. A 95% coverage milestone does not establish 100% correctness.
 - Report critical scope, safety or budget issues immediately if human action is necessary. Suppress repetitive progress requests. Never buy credits or alter automatic refills. A capped key is independent of the account's balance and other keys.
 - For a genuine 100% **synthetic** claim require 240/240 passing on the specified build, no safety failures, reviewed evidence for every stage and reproducible recovery. External release also requires an accountable customer, approved identity boundary, connector-specific tests, service targets and rollback authority.
 
 ## What to do when the Mac goes offline
 
-The Mac needs power, an awake session, T3 running and network access for models and GitHub. A sleeping or disconnected Mac cannot be relied on to start work. On reconnect, reconcile active work and resume one pass. Never backfill missed ticks by launching overlapping agents. The independent cloud reviewer can check already-published code while the Mac is asleep. It is not a second builder.
+The Mac needs power, an awake session, Herdr running and network access for models and GitHub. A sleeping or disconnected Mac cannot be relied on to start work. On reconnect, reconcile active work and resume one pass. Never backfill missed ticks by launching overlapping agents. The independent cloud reviewer can check already-published code while the Mac is asleep. It is not a second builder.
