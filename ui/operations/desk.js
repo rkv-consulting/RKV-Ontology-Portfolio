@@ -30,8 +30,9 @@ $('#company').firstChild.textContent=brand+' ';
 const pri=['Critical','High','Medium','Low'],colors=['#fafafa','#c4c4c4','#929292','#676767'];
 const money=n=>'$'+n.toLocaleString('en-US'),sum=a=>a.reduce((t,r)=>t+r.value,0),find=id=>records.find(r=>r.id===id);
 const key='rkv-demo-v3'+(model?'-'+business+'-'+locationCount:'');let db={reviews:{},log:[],messages:[],archive:[]},memory=false;
-try{db=JSON.parse(localStorage.getItem(key))||db}catch{}
-function save(){try{localStorage.setItem(key,JSON.stringify(db))}catch{memory=true;$('.foot').textContent='Session only · No external actions'}}
+let storedReviewState;
+try{storedReviewState=localStorage.getItem(key);db=JSON.parse(storedReviewState)||db}catch{}
+function save(){try{const value=JSON.stringify(db);localStorage.setItem(key,value);storedReviewState=value}catch{memory=true;$('.foot').textContent='Session only · No external actions'}}
 const fmt=t=>new Date(t).toLocaleTimeString('en-US',{hour:'numeric',minute:'2-digit'});
 const pages={overview:['Overview','overview'],queue:['Work queue','queue'],map:['Network','map'],agents:['Agent work','agents'],jobs:['Review tasks','jobs'],chart:['Analytics','chart'],history:['Activity log','history']};
 const initial=new URLSearchParams(location.search);
@@ -50,7 +51,7 @@ function sym(label,act,ic){return '<button title="'+label+'" aria-label="'+label
 function rail(){$('#rail').innerHTML=Object.entries(pages).map(([k,[title,ic]])=>'<button data-do="go:'+k+'" '+(page===k?'aria-current="page"':'')+' aria-label="'+title+'" class="'+(page===k?'active':'')+'">'+icon(ic,21)+'</button>').join('')+'<div class="grow"></div>'+sym('Help','help','help')+sym('Preferences','settings','settings')}
 function toast(s){$('#toast').textContent=s;$('#toast').style.display='block';clearTimeout(alarm);alarm=setTimeout(()=>$('#toast').style.display='none',2800)}
 function modal(title,html){let d=$('#modal');d.innerHTML='<div class="panehead"><h2 id="modalTitle">'+esc(title)+'</h2><div class="grow"></div>'+sym('Close','dismiss','close')+'</div><div class="padded">'+html+'</div>';if(!d.open)d.showModal()}
-const close=()=>$('#modal').close();
+const close=()=>{staged=null;$('#modal').close();};
 const empty=t=>'<div class="padded muted">'+t+'</div>';
 const netColor=s=>{const p=Math.min(...records.filter(r=>r.site===s.id).map(r=>r.p));return p===0?colors[0]:p===1?colors[1]:colors[3]};
 function queues(rows,full=false){
@@ -104,15 +105,42 @@ function record(r){
 }
 function log(title,rs){db.log.unshift({title,ids:rs.map(r=>r.id),at:now()});save()}
 function stage(ids){
+ staged=null;
+ if(!ids.length||new Set(ids).size!==ids.length||ids.some(id=>!find(id))){
+  modal('Evidence unavailable','<p>Refresh the records and prepare a new review.</p>');return
+ }
  if(site>=0&&ids.some(id=>find(id)?.site!==site)){modal('Scope has changed','<p>This proposal contains records outside the selected site. Return to All sites and check the records before continuing.</p><div class="padded">'+btn('Choose site','scope','pin')+'</div>');return}
- let rs=ids.map(find).filter(r=>r&&!db.reviews[r.id]);
+ let rs=ids.map(find);
+ if(rs.some(r=>db.reviews[r.id])){close();toast('Prepare a new selection for review.');return}
  if(!rs.length){close();toast('These records already have reviews.');return}
- staged=rs.map(r=>r.id);
+ staged={site,ids:rs.map(r=>r.id),evidence:JSON.stringify(rs)};
  modal('Review proposed work','<p>Create '+rs.length+' internal review task'+(rs.length===1?'':'s')+' in this demo? Each task will be assigned to the record owner.</p>'+cards(rs)+'<p class="muted" style="margin:14px 0">This changes the local queue only. Nobody will be contacted and no orders, visits or stock will change.</p><div class="row">'+btn('Confirm '+rs.length+' review'+(rs.length===1?'':'s'),'confirm','check','btn primary')+btn('Cancel','dismiss')+'</div>')
 }
 function confirm(){
- if(site>=0&&staged?.some(id=>find(id)?.site!==site)){staged=null;modal('Scope has changed','Please prepare the review again.');return}
- let rs=(staged||[]).map(find).filter(r=>r&&!db.reviews[r.id]);staged=null;close();if(!rs.length)return;
+ const preview=staged;staged=null;close();if(!preview)return;
+ if(memory)return commitReview(preview);
+ if(!navigator.locks){
+  modal('Review unavailable','<p>This browser cannot coordinate local review confirmations.</p>');return
+ }
+ return navigator.locks.request(key+':reviews',()=>commitReview(preview)).catch(()=>{
+  modal('Review unavailable','<p>Reload before confirming this review.</p>')
+ });
+}
+function commitReview(preview){
+ if(!memory){
+  try{
+   if(localStorage.getItem(key)!==storedReviewState){
+    modal('Review expired','<p>Another tab changed this workspace. Reload before confirming.</p>');return
+   }
+  }catch{
+   modal('Storage unavailable','<p>Reload before confirming this review.</p>');return
+  }
+ }
+ const rs=preview.ids.map(find);
+ if(site!==preview.site||rs.some(r=>!r||db.reviews[r.id]||(site>=0&&r.site!==site))||
+    JSON.stringify(rs)!==preview.evidence){
+  modal('Review expired','<p>Scope or evidence changed. Prepare a new review.</p>');return
+ }
  for(const r of rs)db.reviews[r.id]={state:'Queued',at:now()};
  log('Review tasks created',rs);push('reply','Created '+rs.length+' local review task'+(rs.length===1?'':'s')+' for '+rs.map(r=>r.id).join(', ')+'. No external changes were made.',[],[['View tasks','go:jobs']]);render();toast('Review queue updated')
 }
@@ -246,4 +274,5 @@ document.addEventListener('keydown',e=>{
 $('#ask').onsubmit=e=>{e.preventDefault();ask($('#prompt').value)};
 $('#prompt').onkeydown=e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();$('#ask').requestSubmit()}};
 $('#modal').addEventListener('click',e=>{if(e.target===$('#modal')){let r=e.target.getBoundingClientRect();if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)close()}});
+$('#modal').addEventListener('cancel',()=>{staged=null;});
 let compact=matchMedia('(max-width:1130px)');function breakpoint(){document.body.classList.toggle('hidechat',compact.matches);render()}compact.addEventListener('change',breakpoint);matchMedia('(max-width:659px)').addEventListener('change',render);reduceMotion.addEventListener('change',render);breakpoint();welcome();
