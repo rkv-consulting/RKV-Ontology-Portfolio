@@ -126,6 +126,27 @@ END $$;
 INSERT INTO outcome(tenant,action_id,source_ref,result,observed_at) VALUES ('A','a1','delivery-1','completed',now());
 RESET SESSION AUTHORIZATION;
 
+SET SESSION AUTHORIZATION pilot_planner;
+INSERT INTO intent(tenant,action_id,version,customer_id,incident,destination,kind,digest,evidence,cutoff)
+ VALUES ('A','a3','v1','C7','storm','desk','internal_review',repeat('c',64),'{"orders":["K2"]}',now()+interval '30 minutes');
+RESET SESSION AUTHORIZATION;
+SET SESSION AUTHORIZATION pilot_reviewer;
+INSERT INTO approval(tenant,action_id,digest,proposer) VALUES ('A','a3',repeat('c',64),'pilot_planner');
+RESET SESSION AUTHORIZATION;
+SET SESSION AUTHORIZATION pilot_sender;
+DO $$ BEGIN IF NOT rkv.claim_review('a3') THEN RAISE EXCEPTION 'second claim missing'; END IF; END $$;
+RESET SESSION AUTHORIZATION;
+SET SESSION AUTHORIZATION pilot_checker;
+INSERT INTO receipt(tenant,action_id,external_id,readback) VALUES ('A','a3','SD-1','{"orders":["K2"]}');
+RESET SESSION AUTHORIZATION;
+SET SESSION AUTHORIZATION pilot_observer;
+DO $$
+BEGIN
+  IF EXISTS (SELECT FROM trusted_outcome) OR (SELECT count(*) FROM dispute)<>2 THEN
+    RAISE EXCEPTION 'disputed receipt credited';
+  END IF;
+END $$;
+RESET SESSION AUTHORIZATION;
 UPDATE principal SET enabled=false WHERE login='pilot_observer';
 SET SESSION AUTHORIZATION pilot_observer;
 DO $$

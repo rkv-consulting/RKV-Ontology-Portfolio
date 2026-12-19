@@ -46,3 +46,23 @@ assert.equal(sql(inspect),'C7|t|12011|'+versionFor(pair));
 assert.equal(sql("SELECT count(*) FROM rkv.snapshot"),'1');
 assert.throws(()=>exportPair({...pair,rows:[...pair.rows,...pair.rows]}),/duplicate/);
 console.log('PostgreSQL bridge passed. Insert, replay, mismatched content, scope, stale, duplicate.');
+function skew(o,s) {
+  const next=structuredClone(pair);
+  const stamp=n=>new Date(now-60000+n*1000).toISOString();
+  next.pin.orders.captured_at=stamp(o);
+  next.pin.support.captured_at=stamp(s);
+  next.pin.captured_at=stamp(Math.max(o,s));
+  return next;
+}
+for (const next of [skew(2,0),skew(2,1),skew(2,4),skew(3,4)]) {
+  sql(exportPair(next));
+  sql(exportPair(next));
+  assert.equal(sql(inspect),'C7|t|12011|'+versionFor(next));
+}
+for (const stale of [skew(2,4),skew(5,3),skew(2,5)])
+  sql(exportPair(stale),true,/stale or conflicting capture/);
+const half=skew(5,5);
+delete half.pin.support.captured_at;
+assert.throws(()=>exportPair(half),/Incomplete/);
+assert.equal(sql('SELECT count(*) FROM rkv.snapshot'),'5');
+console.log('Paired capture advances, replay, regression and partial input passed.');

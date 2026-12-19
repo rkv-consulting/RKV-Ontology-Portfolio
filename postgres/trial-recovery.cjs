@@ -11,9 +11,9 @@ const {once} = require('node:events');
 const {setTimeout: delay} = require('node:timers/promises');
 const {exportPair,versionFor} = require('./export.cjs');
 
-assert.ok(process.getuid?.() > 0, 'Use a non-root POSIX account with PostgreSQL 17 on PATH');
+assert.ok(process.getuid?.() > 0, 'Use a non-root POSIX account with PostgreSQL 16 or 17 on PATH');
 process.umask(0o077);
-const root = mkdtempSync(join(tmpdir(),'rkv-trial-'));
+const root = require('node:fs').realpathSync(mkdtempSync(join(tmpdir(),'rkv-trial-')));
 const base = {PATH:process.env.PATH, HOME:root, LC_ALL:'C', TZ:'UTC'};
 const credentials = {};
 const pass = name => credentials[name] ??= randomBytes(24).toString('hex');
@@ -97,7 +97,7 @@ function approve(id,digest="a") {
 }
 async function trial() {
   const version=run('postgres',['--version']);
-  assert.match(version,/PostgreSQL\) 17\./);
+  assert.match(version,/PostgreSQL\) (16|17)\./);
   await init('postgres');
   const smoke=run('psql',[...args,'-f',join(__dirname,'001_pilot.sql'),'-f',join(__dirname,'smoke.sql')],db());
   assert.match(smoke,/all pilot checks completed/);

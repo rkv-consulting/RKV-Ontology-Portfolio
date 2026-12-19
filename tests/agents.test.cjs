@@ -96,3 +96,18 @@ test('reject malformed JSON, oversized input, duplicate member names and non-dat
     null,[],{...proposed(view),get proposals(){assert.fail('Getter evaluated');}}
   ]) assert.throws(()=>validateProposal(view,response),e=>e.code!=='ERR_ASSERTION');
 });
+
+test('offline evaluation measures proposals, blocks invented evidence and stops at budget',()=>{
+  const {evaluate}=require('../lab/evaluation.cjs');
+  const view=assessment(),good=proposed(view);
+  const invented=proposed(view);
+  invented.proposals[0].orderIds=['K4'];
+  const cases=[good,invented,null,{...good,proposals:[]},good].map(response=>({
+    view,response,expected:['C9','C7'],costMicros:3,latencyMs:10
+  }));
+  assert.equal(evaluate(cases).skipped,5);
+  assert.deepEqual(evaluate(cases,{enabled:true,budgetMicros:12}),{
+    rulesCorrect:5,candidateCorrect:1,blocked:1,unavailable:1,abstained:1,skipped:1,
+    costMicros:12,latencyMs:40,total:5
+  });
+});

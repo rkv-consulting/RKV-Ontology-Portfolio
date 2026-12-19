@@ -273,7 +273,7 @@ class ReviewQueue {
       if(!payload) continue;
       // A crash here may leave DISPATCHING. Both this and UNKNOWN require
       // readback. Another batch must never issue a second create.
-      try { await this.#desk.create(key,payload); }
+      try { await this.#desk.create(key,payload,version); }
       catch {
         this.#transaction(()=>{
           if(this.#row(key).state==='DISPATCHING')
