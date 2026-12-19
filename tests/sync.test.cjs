@@ -254,6 +254,9 @@ for(const lag of [true,false]) test('K3 reassignment invalidates approval throug
   const {key,proposal}=await queue.propose('propose','C9');
   assert.ok(proposal.payload.orderIds.includes('K3'));
   queue.review('approve',key,proposal.token,true);
+  const sibling=await queue.propose('propose','C7');
+  assert.equal(sibling.proposal.evidence.snapshotVersion,proposal.evidence.snapshotVersion);
+  queue.review('approve',sibling.key,sibling.proposal.token,true);
   links.set('K3','C7');
   env.offset(60000);
   if(lag) {
@@ -270,6 +273,7 @@ for(const lag of [true,false]) test('K3 reassignment invalidates approval throug
   links.set('K3','C9');
   sync=env.connect({ownership});
   queue=open();
+  if(lag) assert.equal(await queue.dispatch('dispatch',sibling.key),'BLOCKED');
   const state=await queue.dispatch('dispatch',key);
   assert.equal(writes,0);
   assert.equal(state,'BLOCKED');

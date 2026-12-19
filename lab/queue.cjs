@@ -199,6 +199,7 @@ class ReviewQueue {
         if(previous.actor===actor && previous.token===token && previous.approved===Number(approve)) return state;
         throw Error('Conflicting review');
       }
+      if(state!=='PROPOSED') throw Error('Proposal is no longer pending');
       if(approve && !this.#validWindow(p)) throw Error('Review window closed');
       if(approve) this.#requireCurrent(p.evidence.snapshotVersion);
       this.#db.prepare('INSERT INTO reviews(key,actor,token,approved) VALUES(?,?,?,?)')
@@ -219,6 +220,22 @@ class ReviewQueue {
   #pending(actor,keys,failure=null) {
     return this.#transaction(()=>{
       this.#permission(actor,'dispatch');
+      if(failure==='ownership') {
+        // Invalidate proposals and approvals in other batches before any
+        // waiting writer can claim its next item. Preserve issued receipts.
+        const versions=new Set(keys.map(key=>this.#row(key).proposal.evidence.snapshotVersion)
+          .filter(v=>typeof v==='string' && v.length));
+        if(versions.size) {
+          const siblings=this.#db.prepare(`SELECT key,state,
+            json_extract(proposal,'$.evidence.snapshotVersion') AS version
+            FROM actions WHERE state IN ('PROPOSED','QUEUED') AND json_valid(proposal)`).all();
+          const requested=new Set(keys);
+          for(const {key,state,version} of siblings) {
+            if(!requested.has(key) && versions.has(version))
+              this.#transition(key,state,'BLOCKED',actor,'Shared ownership evidence invalidated. No write attempted.');
+          }
+        }
+      }
       return keys.filter(key=>{
         if(!this.#ready(this.#row(key),actor)) return false;
         if(failure==='site') {

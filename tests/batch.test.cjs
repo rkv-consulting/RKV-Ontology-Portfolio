@@ -362,3 +362,45 @@ test('temporary recheck failure preserves approval for a healthy retry',async t=
   assert.equal(await s.open().dispatch('dispatch',key),'DISPATCHING');
   assert.equal(s.writes,1);
 });
+
+test('ownership conflict blocks sibling approvals during a send without losing the issued receipt',async t=>{
+  const {OwnershipConflict}=require('../lab/ownership.cjs');
+  const s=setup(t);
+  s.view.version='shared';
+  const open=()=>s.open(v=>v===s.view.version);
+  s.q=open();
+  const [issued,remaining]=await s.approve(['C0','C1']);
+  const [trigger]=await s.approve(['C2']);
+  const pending=await s.q.propose('propose','C3');
+  const other=open();
+  let conflict;
+  s.afterWrite=async()=>{
+    s.onRead=()=>{throw new OwnershipConflict('Ownership mismatch');};
+    try {await other.dispatch('dispatch',trigger);}
+    catch(error) {conflict=error;}
+    finally {s.onRead=null;}
+  };
+  const states=await s.q.dispatchBatch('dispatch',[issued,remaining]);
+  assert.ok(conflict instanceof OwnershipConflict);
+  assert.equal(s.writes,1);
+  assert.deepEqual(states,['DISPATCHING','BLOCKED']);
+  assert.equal(other.reconcile('verify',issued),'VERIFIED');
+  assert.throws(()=>other.review('approve',pending.key,pending.proposal.token,true),/no longer pending/);
+  assert.deepEqual(await open().dispatchBatch('dispatch',[trigger,remaining]),['BLOCKED','BLOCKED']);
+  assert.equal(s.writes,1);
+});
+
+test('ownership invalidation is limited to the affected snapshot',async t=>{
+  const {OwnershipConflict}=require('../lab/ownership.cjs');
+  const s=setup(t);
+  s.q=s.open(v=>v===s.view.version);
+  s.view.version='old';
+  const [old]=await s.approve(['C0']);
+  s.view.version='new';
+  const [fresh]=await s.approve(['C1']);
+  s.onRead=()=>{throw new OwnershipConflict('Ownership mismatch');};
+  await assert.rejects(s.q.dispatch('dispatch',old),OwnershipConflict);
+  s.onRead=null;
+  assert.equal(await s.q.dispatch('dispatch',fresh),'DISPATCHING');
+  assert.equal(s.writes,1);
+});
