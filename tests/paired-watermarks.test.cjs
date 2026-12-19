@@ -244,3 +244,48 @@ for(const [fixed,next] of [['orders',[2,1]],['support',[3,0]]]) {
     assert.notEqual(store.publish(pair(next)),priorVersion);
   });
 }
+
+for(const [field,mutate] of [
+  ['amount',rows=>rows[0].amount++],
+  ['customer',rows=>rows[0].customer='C8'],
+  ['resource',rows=>rows[0].resource='R2'],
+  ['omission',rows=>rows.pop()],
+  ['new order',rows=>rows.push({...rows[0],id:'K99'})],
+]) test('support advance cannot hide changed order '+field,t=>{
+  const {store,file,priorVersion}=seeded(t,[2,0]);
+  const next=pair([2,1]), before=counts(file);
+  mutate(next.rows);
+  assert.throws(()=>store.publish(next),/unchanged orders/);
+  assert.deepEqual(counts(file),before);
+  assert.equal(store.current('demo'),priorVersion);
+});
+
+test('order advance cannot replace ticket flags even across a gap in joined rows',t=>{
+  const {store}=workspace(t);
+  const first=pair([2,0]);
+  store.publish(first);
+  const changed=pair([3,0]);
+  changed.rows[1].ticket=false;
+  assert.throws(()=>store.publish(changed),/unchanged support/);
+  const fewer=pair([3,0]);
+  fewer.rows.splice(1,1);
+  const head=store.publish(fewer);
+  const returning=pair([4,0]);
+  returning.rows[1].ticket=false;
+  assert.throws(()=>store.publish(returning),/unchanged support/);
+  assert.equal(store.current('demo'),head);
+});
+
+test('support may change flags and reorder joins, then orders may change price',t=>{
+  const {store}=workspace(t);
+  store.publish(pair([2,0]));
+  const next=pair([2,1]);
+  next.rows[1].ticket=false;
+  next.rows.reverse();
+  store.publish(next);
+  const changed=pair([3,1]);
+  changed.rows[1].ticket=false;
+  changed.rows[0].amount++;
+  const version=store.publish(changed);
+  assert.deepEqual(store.load('demo',version),changed);
+});
