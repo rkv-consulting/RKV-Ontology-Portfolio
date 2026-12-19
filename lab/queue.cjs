@@ -56,7 +56,7 @@ function batch(values) {
 
 class ReviewQueue {
   #db; #desk; #read; #allow; #clock; #isCurrent;
-  constructor(filename,{desk,read,allow,clock=Date.now,isCurrent}) {
+  constructor(filename,{desk,read,allow,clock=Date.now,isCurrent,restoreActor}) {
     this.#desk=desk;
     this.#read=read;
     this.#clock=clock;
@@ -65,7 +65,20 @@ class ReviewQueue {
     this.#db=new DatabaseSync(filename,{timeout:5000});
     try {
       this.#db.exec('PRAGMA foreign_keys=ON');
-      this.#transaction(()=>this.#initialize());
+      this.#transaction(()=>{
+        this.#initialize();
+        // Open an offline backup in recovery mode BEFORE exposing it to workers.
+        // An ordinary open cannot distinguish a stale copy from a live queue.
+        if(restoreActor!==undefined) {
+          this.#permission(restoreActor,'verify');
+          this.#db.exec('CREATE TABLE IF NOT EXISTS recovery_hold (id INTEGER PRIMARY KEY CHECK(id=1))');
+          this.#db.exec('INSERT OR IGNORE INTO recovery_hold VALUES(1)');
+          const pending=this.#db.prepare("SELECT key FROM actions WHERE state='QUEUED'").all();
+          for(const {key} of pending)
+            this.#transition(key,'QUEUED','UNKNOWN',restoreActor,
+              'Restored approval. Check receiver before resuming. Original dispatch time unknown.');
+        }
+      });
     } catch(error) {
       this.#db.close();
       throw error;
@@ -141,6 +154,11 @@ class ReviewQueue {
       .run(new Date(this.#clock()).toISOString(),actor,event,key,detail);
   }
   #permission(actor,role) {
+    // A backup may omit entire actions. Keep this copy for readback only,
+    // including after restart. Resumption requires a separate reconciled ledger.
+    if(role!=='verify' && this.#db.prepare(
+      "SELECT 1 FROM sqlite_master WHERE type='table' AND name='recovery_hold'").get())
+      throw Error('Recovery copy is readback only');
     if(typeof actor!=='string' || !actor.trim() || this.#allow(actor,role,'demo')!==true)
       throw Error('Permission denied for '+role);
   }
