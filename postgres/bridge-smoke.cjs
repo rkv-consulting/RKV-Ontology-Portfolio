@@ -72,3 +72,24 @@ for(const [fixed,next] of [['orders',skew(3,5)],['support',skew(5,4)]]) {
   assert.equal(sql(inspect),'C7|t|12011|'+versionFor(skew(3,4)));
   assert.equal(sql('SELECT count(*) FROM rkv.snapshot'),'5');
 }
+const hiddenOrder=skew(3,5);
+hiddenOrder.rows[0].amount++;
+sql(exportPair(hiddenOrder),true,/unchanged orders/);
+const hiddenSupport=skew(5,4);
+hiddenSupport.rows[0].ticket=false;
+sql(exportPair(hiddenSupport),true,/unchanged support/);
+assert.equal(sql(inspect),'C7|t|12011|'+versionFor(skew(3,4)));
+assert.equal(sql('SELECT count(*) FROM rkv.snapshot'),'5');
+const supportOnly=skew(3,5);
+supportOnly.rows[0].ticket=false;
+sql(exportPair(supportOnly));
+assert.equal(sql(inspect),'C7|f|12011|'+versionFor(supportOnly));
+const empty=skew(4,5);
+empty.rows=[];
+sql(exportPair(empty));
+sql(exportPair(skew(5,5)),true,/unchanged support/);
+const orderOnly=skew(5,5);
+orderOnly.rows[0].ticket=false;
+orderOnly.rows[0].amount++;
+sql(exportPair(orderOnly));
+assert.equal(sql(inspect),'C7|f|12012|'+versionFor(orderOnly));

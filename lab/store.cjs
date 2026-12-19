@@ -98,6 +98,28 @@ class SnapshotStore {
     return rows;
   }
 
+  #checkOrders(tenant,previous,rows,pin) {
+    // The support join can change flags and row order, but not commitments.
+    const prior=this.load(tenant,previous);
+    const orders=items=>items.map(({ticket,...order})=>order)
+      .sort((a,b)=>a.id<b.id?-1:a.id>b.id?1:0);
+    ensure(prior.pin.time_origin===pin.time_origin && isDeepStrictEqual(orders(prior.rows),orders(rows)),
+      'Changed commitment under unchanged orders');
+  }
+
+  #checkSupport(tenant,capture,groups) {
+    // Only joined accounts are retained. A customer can disappear and return
+    // while orders advance, so compare all observations at this support clock.
+    const observed=this.#db.prepare(`
+      SELECT DISTINCT customer,ticket FROM snapshot_accounts JOIN snapshots USING(tenant,version)
+      WHERE tenant=? AND coalesce(json_extract(pin,'$.support.captured_at'),
+                                  json_extract(pin,'$.captured_at'))=?`);
+    for(const {customer,ticket} of observed.iterate(tenant,capture)) {
+      const current=groups.get(customer);
+      ensure(!current || current[0].ticket===Boolean(ticket),'Changed ticket under unchanged support');
+    }
+  }
+
   publish({rows,pin,asOf,validUntil}) {
     const tenant=tenantOf(pin);
     const times=captures(pin);
@@ -133,6 +155,8 @@ class SnapshotStore {
             if(times[i]!==old[i]) continue;
             ensure(isDeepStrictEqual({...prior[feed],captured_at:old[i]},
               {...pin[feed],captured_at:times[i]}),'Conflicting manifest for unchanged feed');
+            if(feed==='orders') this.#checkOrders(tenant,previous,rows,pin);
+            else this.#checkSupport(tenant,new Date(times[i]).toISOString(),groups);
           }
         }
         this.#db.prepare('INSERT INTO snapshots VALUES(?,?,?,?,?)')

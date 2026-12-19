@@ -121,6 +121,31 @@ BEGIN
           (NEW.source_pin #- '{support,captured_at}' -> 'support')))) THEN
     RAISE EXCEPTION 'Conflicting manifest for unchanged feed';
   END IF;
+  -- Compare normalized facts as well as manifests. The latest matching
+  -- orders projection is complete. Support flags can be a partial join.
+  IF EXISTS (
+    WITH prior AS (
+      SELECT version,n_orders,source_pin FROM snapshot
+      WHERE tenant=NEW.tenant AND orders_at=NEW.orders_at AND published_at IS NOT NULL
+      ORDER BY support_at DESC LIMIT 1
+    )
+    SELECT FROM prior p WHERE p.n_orders<>NEW.n_orders
+      OR p.source_pin->'time_origin' IS DISTINCT FROM NEW.source_pin->'time_origin'
+      OR EXISTS (
+        SELECT FROM commitment a LEFT JOIN commitment b
+          ON b.tenant=a.tenant AND b.version=NEW.version AND b.order_id=a.order_id
+        WHERE a.tenant=NEW.tenant AND a.version=p.version AND
+          (a.customer_id,a.resource_id,a.amount_usd_cents,a.planned_at,a.due_at,a.state)
+          IS DISTINCT FROM
+          (b.customer_id,b.resource_id,b.amount_usd_cents,b.planned_at,b.due_at,b.state)
+      )
+  ) THEN RAISE EXCEPTION 'Changed commitment under unchanged orders'; END IF;
+  IF EXISTS (
+    SELECT FROM snapshot s JOIN customer a USING(tenant,version)
+      JOIN customer b ON b.tenant=a.tenant AND b.customer_id=a.customer_id AND b.version=NEW.version
+    WHERE s.tenant=NEW.tenant AND s.support_at=NEW.support_at AND s.published_at IS NOT NULL
+      AND a.has_open_ticket IS DISTINCT FROM b.has_open_ticket
+  ) THEN RAISE EXCEPTION 'Changed ticket under unchanged support'; END IF;
   IF OLD.published_at IS NOT NULL OR NEW.published_at IS NULL
     OR NEW.captured_at > clock_timestamp()
     OR NEW.n_customers <> (SELECT count(*) FROM customer WHERE tenant=NEW.tenant AND version=NEW.version)
