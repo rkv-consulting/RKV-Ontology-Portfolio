@@ -65,6 +65,17 @@ BEGIN
 END $$;
 RESET SESSION AUTHORIZATION;
 
+DO $$
+BEGIN
+  IF has_column_privilege('pilot_planner','rkv.intent','proposer','INSERT')
+    OR has_column_privilege('pilot_reviewer','rkv.approval','reviewer','INSERT')
+    OR has_column_privilege('pilot_checker','rkv.receipt','verifier','INSERT')
+    OR has_column_privilege('pilot_observer','rkv.outcome','observed_by','INSERT')
+    OR has_table_privilege('pilot_sender','rkv.dispatch_claim','INSERT')
+    OR has_function_privilege('pilot_planner','rkv.claim_review(text)','EXECUTE') THEN
+    RAISE EXCEPTION 'identity override or unauthorized claim possible';
+  END IF;
+END $$;
 SET SESSION AUTHORIZATION pilot_planner;
 INSERT INTO intent(tenant,action_id,version,customer_id,incident,destination,kind,digest,evidence,cutoff)
  VALUES ('A','a1','v1','C7','hub','desk','internal_review',repeat('a',64),'{"orders":["K1"]}',now()+interval '30 minutes');
@@ -91,6 +102,7 @@ RESET SESSION AUTHORIZATION;
 SET SESSION AUTHORIZATION pilot_sender;
 DO $$
 BEGIN
+  IF NOT rkv.claim_review('a1') OR rkv.claim_review('a1') THEN RAISE EXCEPTION 'claim not unique'; END IF;
   IF (SELECT count(*) FROM pending_review)<>1 THEN RAISE EXCEPTION 'approval missing'; END IF;
 END $$;
 RESET SESSION AUTHORIZATION;
@@ -119,6 +131,23 @@ SET SESSION AUTHORIZATION pilot_observer;
 DO $$
 BEGIN
   IF EXISTS (SELECT FROM outcome) THEN RAISE EXCEPTION 'revocation failed'; END IF;
+END $$;
+RESET SESSION AUTHORIZATION;
+-- A fresh capture cannot reopen an already claimed operation.
+SET SESSION AUTHORIZATION pilot_writer;
+INSERT INTO snapshot(tenant,version,captured_at,valid_until,source_pin,n_customers,n_resources,n_orders,n_tickets)
+ VALUES ('A','v2',clock_timestamp(),now()+interval '1 hour','{"orders":"o2","support":"s2"}',1,0,0,0);
+INSERT INTO customer VALUES ('A','v2','C7');
+UPDATE snapshot SET published_at=now() WHERE version='v2';
+RESET SESSION AUTHORIZATION;
+SET SESSION AUTHORIZATION pilot_planner;
+DO $$
+BEGIN
+  BEGIN
+    INSERT INTO intent(tenant,action_id,version,customer_id,incident,destination,kind,digest,evidence,cutoff)
+      VALUES ('A','a2','v2','C7','hub','desk','internal_review',repeat('b',64),'{"orders":["K2"]}',now()+interval '30 minutes');
+    RAISE EXCEPTION 'claimed business operation was reopened';
+  EXCEPTION WHEN check_violation THEN NULL; END;
 END $$;
 RESET SESSION AUTHORIZATION;
 SELECT 'all pilot checks completed' AS result;

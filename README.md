@@ -2,6 +2,10 @@
 
 A forward deployed engineering project for investigating delays, identifying affected customers and verifying internal tasks. The examples are fictional. No live accounts, messages, refunds or dispatches are connected.
 
+## December engineering review
+
+[What works and what still blocks a pilot](docs/ENTERPRISE-REVIEW.md) · [Run four synthetic shifts](docs/OPERATOR-TRIALS.md) · [Compare five projects](research/phase2-comparators.md) · [Action disputes](docs/ACTION-AUDIT.md) · [Restore PostgreSQL](docs/POSTGRES-TRIAL.md) · [Incremental updates](docs/VOLUME.md)
+
 ## Phase 2 engineering team
 
 Start with [the T3 launcher](team/T3-HOST.md) and [the iteration log](team/ITERATIONS.md). Use a supervised T3 host for interactive work. The scheduled coding task works separately on the draft GitHub branch. Do not assign the same changes to a second scheduler.

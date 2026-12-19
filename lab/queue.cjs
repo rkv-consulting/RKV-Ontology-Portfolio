@@ -5,11 +5,13 @@ const {DatabaseSync} = require('node:sqlite');
 const {isDeepStrictEqual} = require('node:util');
 const {digest} = require('../integrations/http/pair.cjs');
 
+class SiteScopeError extends Error {}
+
 function proposals(view) {
   // This desk's action key lacks a site component. Keep multi-site
   // decisions out of the write path even when the review window is live.
   if (Object.hasOwn(view.context.pin ?? {}, 'site'))
-    throw Error('Site forecasts are read-only until the desk supports site-scoped actions');
+    throw new SiteScopeError('Site forecasts are read-only until the desk supports site-scoped actions');
   const {tenant,incident,owner,version}=view.context;
   if (tenant!=='demo' || version!=='review-v2') throw Error('Invalid scope');
   const byCustomer=new Map();
@@ -34,6 +36,13 @@ function intact(key,p) {
   return p.key===key && digest({key,payload:p.payload,evidence:p.evidence})===p.token;
 }
 
+// The local desk uses the same bounded identifier format for receipts and outcome references.
+const deskId=value=>typeof value==='string' && /^[A-Za-z0-9][A-Za-z0-9_.:/-]{0,159}$/.test(value);
+// The equivalent predicate for legacy rows. SQLite text functions can stop at embedded NUL.
+const invalidReceipt=`(state='VERIFIED') <> (receipt IS NOT NULL)
+  OR (receipt IS NOT NULL AND (instr(receipt,char(0))>0 OR length(receipt)>160
+    OR receipt NOT GLOB '[A-Za-z0-9]*' OR receipt GLOB '*[^A-Za-z0-9_.:/-]*'))`;
+
 function batch(values) {
   if(!Array.isArray(values) || values.length>10000 ||
     [...values].some(v=>typeof v!=='string' || !v || v.length>250 || v.includes('\0')))
@@ -50,13 +59,33 @@ class ReviewQueue {
     this.#isCurrent=isCurrent;
     this.#allow=allow;
     this.#db=new DatabaseSync(filename,{timeout:5000});
+    try {
+      this.#db.exec('PRAGMA foreign_keys=ON');
+      this.#transaction(()=>this.#initialize());
+    } catch(error) {
+      this.#db.close();
+      throw error;
+    }
+  }
+  #initialize() {
+    const migrating=!this.#db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='receipt_disputes'").get();
     this.#db.exec(`
-      PRAGMA foreign_keys=ON;
       CREATE TABLE IF NOT EXISTS actions(
         key TEXT PRIMARY KEY, proposal TEXT NOT NULL, state TEXT NOT NULL,
         proposer TEXT NOT NULL, manager TEXT, receipt TEXT,
         CHECK(state IN ('PROPOSED','BLOCKED','QUEUED','DISPATCHING','UNKNOWN','VERIFIED'))
       ) STRICT;
+      CREATE UNIQUE INDEX IF NOT EXISTS actions_receipt_unique ON actions(receipt)
+        WHERE receipt IS NOT NULL;
+      CREATE INDEX IF NOT EXISTS actions_invalid_receipt ON actions(key)
+        WHERE ${invalidReceipt};
+      CREATE TABLE IF NOT EXISTS receipt_disputes(
+        holder TEXT NOT NULL REFERENCES actions(key),
+        claimant TEXT NOT NULL REFERENCES actions(key),
+        receipt TEXT NOT NULL, actor TEXT NOT NULL, at TEXT NOT NULL,
+        PRIMARY KEY(holder,claimant,receipt), CHECK(holder<>claimant)
+      ) STRICT;
+      CREATE INDEX IF NOT EXISTS disputes_claimant ON receipt_disputes(claimant);
       CREATE TABLE IF NOT EXISTS events(
         seq INTEGER PRIMARY KEY, at TEXT NOT NULL, actor TEXT NOT NULL,
         event TEXT NOT NULL, key TEXT NOT NULL, detail TEXT NOT NULL
@@ -71,6 +100,14 @@ class ReviewQueue {
         source_ref TEXT NOT NULL UNIQUE, proof TEXT NOT NULL
       ) STRICT;
     `);
+    // The partial index is empty for a healthy queue. Reopening needs no history scan.
+    if(this.#db.prepare('SELECT 1 FROM actions WHERE '+invalidReceipt+' LIMIT 1').get())
+      throw Error('Invalid stored receipt. Reconcile the queue before opening it.');
+    // Older collisions logged only the second key. Never guess which holder to quarantine.
+    if(migrating && this.#db.prepare(`SELECT 1 FROM events WHERE event='RECEIPT_DISPUTED'
+      OR (event='UNKNOWN' AND detail=?) LIMIT 1`)
+      .get('Receipt already belongs to another action. Escalate both for human review.'))
+      throw Error('Receipt collision history lacks linked records. Manual review required.');
   }
   close(){ this.#db.close(); }
   #transaction(fn) {
@@ -178,12 +215,15 @@ class ReviewQueue {
     this.#transition(row.key,'QUEUED','BLOCKED',actor,'Approval expired, unbound or revoked.');
     return false;
   }
-  #pending(actor,keys,failed=false) {
+  #pending(actor,keys,failure=null) {
     return this.#transaction(()=>{
       this.#permission(actor,'dispatch');
       return keys.filter(key=>{
         if(!this.#ready(this.#row(key),actor)) return false;
-        if(failed) this.#event(actor,'DEFERRED',key,'Source recheck failed. No write attempted.');
+        if(failure==='site') {
+          this.#transition(key,'QUEUED','BLOCKED',actor,
+            'Site scope changed after approval. Site forecasts are read-only. No write attempted.');
+        } else if(failure) this.#event(actor,'DEFERRED',key,'Source recheck failed. No write attempted.');
         return true;
       });
     });
@@ -222,7 +262,10 @@ class ReviewQueue {
       lookup=proposals(fresh);
     }
     catch(error) {
-      if(this.#pending(actor,pending,true).length) throw error;
+      // A scoped decision permanently invalidates this unscoped approval.
+      // A temporary outage can wait for a successful source recheck.
+      const failure=error instanceof SiteScopeError ? 'site' : 'unavailable';
+      if(this.#pending(actor,pending,failure).length) throw error;
       return states();
     }
     for(const key of pending) {
@@ -269,12 +312,31 @@ class ReviewQueue {
     return this.#transaction(()=>{
       this.#permission(actor,'verify');
       const current=this.#row(key);
+      const receipt=record?.id;
+      const matched=this.#approved(current) && record?.key===key && deskId(receipt) &&
+          isDeepStrictEqual(record.payload,current.proposal.payload);
+      if(matched) {
+        // The lookup and reservation share the same BEGIN IMMEDIATE transaction.
+        const holder=this.#db.prepare('SELECT key FROM actions WHERE receipt=? AND key<>?').get(receipt,key);
+        if(holder) {
+          const inserted=this.#db.prepare(`INSERT INTO receipt_disputes(holder,claimant,receipt,actor,at)
+            VALUES(?,?,?,?,?) ON CONFLICT(holder,claimant,receipt) DO NOTHING`)
+            .run(holder.key,key,receipt,actor,new Date(this.#clock()).toISOString());
+          if(inserted.changes) {
+            for(const affected of [holder.key,key])
+              this.#event(actor,'RECEIPT_DISPUTED',affected,
+                'Receipt '+receipt+' claimed on two actions. Suspend outcome credit pending manual review.');
+          }
+          // A concurrent readback may have reserved a distinct receipt. Keep both reservations.
+          if(current.state!==state) return current.state;
+          return this.#transition(key,state,'UNKNOWN',actor,'Disputed receipt. Manual review required.');
+        }
+      }
       if(current.state!==state) return current.state;
-      if(this.#approved(current) && record && record.key===key && typeof record.id==='string' &&
-          record.id.trim() && isDeepStrictEqual(record.payload,current.proposal.payload)) {
+      if(matched) {
         return this.#transition(key,state,'VERIFIED',actor,
-          'Read back '+record.id+'. Owner and order details match. Delivery remains unconfirmed.',
-          {receipt:record.id});
+          'Read back '+receipt+'. Owner and order details match. Delivery remains unconfirmed.',
+          {receipt});
       }
       return this.#transition(key,state,'UNKNOWN',actor,'Missing or conflicting receipt. Escalate for human review.');
     });
@@ -288,12 +350,14 @@ class ReviewQueue {
     return this.#transaction(()=>{
       this.#permission(actor,'outcome');
       const row=this.#row(key);
+      if(this.#db.prepare('SELECT 1 FROM receipt_disputes WHERE holder=? OR claimant=? LIMIT 1').get(key,key))
+        throw Error('Verified ticket required. Receipt disputed. Manual review required.');
       if(row.state!=='VERIFIED' || !this.#approved(row)) throw Error('Verified ticket required');
       const {tenant,customer,orderIds}=row.proposal.payload;
       const {result,reference,occurredAt}=proof||{};
       const expected={tenant,customer,receipt:row.receipt,orderIds,result,reference,occurredAt};
       if(!isDeepStrictEqual(proof,expected) || !['completed','cancelled'].includes(result) ||
-         typeof reference!=='string' || !/^[A-Za-z0-9][A-Za-z0-9_.:/-]{0,159}$/.test(reference) ||
+         !deskId(reference) ||
          reference===row.receipt || reference===key)
         throw Error('Expected exact order scope, receipt, result and independent reference');
       const dispatch=this.#db.prepare("SELECT at FROM events WHERE key=? AND event='DISPATCHING'").get(key);
@@ -314,16 +378,23 @@ class ReviewQueue {
     });
   }
   snapshot(){
-    return this.#transaction(()=>({
-      actions:this.#db.prepare('SELECT * FROM actions ORDER BY rowid').all().map(r=>{
+    return this.#transaction(()=>{
+      // Preserve the original readback and evidence. A fresh lookup cannot lift an operator hold.
+      const disputes=this.#db.prepare('SELECT * FROM receipt_disputes ORDER BY rowid').all().map(r=>({...r}));
+      const held=new Set(disputes.flatMap(d=>[d.holder,d.claimant]));
+      const actions=this.#db.prepare('SELECT * FROM actions ORDER BY rowid').all().map(r=>{
         const {payload}=JSON.parse(r.proposal);
-        return {key:r.key,customer:payload.customer,owner:payload.owner,state:r.state,receipt:r.receipt};
-      }),
-      events:this.#db.prepare('SELECT * FROM events ORDER BY seq').all().map(r=>({...r})),
-      outcomes:this.#db.prepare('SELECT * FROM outcomes ORDER BY rowid').all().map(r=>({
-        key:r.key,actor:r.actor,...JSON.parse(r.proof)
-      }))
-    }));
+        const action={key:r.key,customer:payload.customer,owner:payload.owner,state:r.state,receipt:r.receipt};
+        return held.has(r.key) ? {...action,state:'DISPUTED',readbackState:r.state} : action;
+      });
+      const events=this.#db.prepare('SELECT * FROM events ORDER BY seq').all().map(r=>({...r}));
+      const outcomes=[],disputedOutcomes=[];
+      for(const r of this.#db.prepare('SELECT * FROM outcomes ORDER BY rowid').iterate()) {
+        const target=held.has(r.key) ? disputedOutcomes : outcomes;
+        target.push({key:r.key,actor:r.actor,...JSON.parse(r.proof)});
+      }
+      return {actions,events,outcomes,disputes,disputedOutcomes};
+    });
   }
 }
 module.exports={ReviewQueue};

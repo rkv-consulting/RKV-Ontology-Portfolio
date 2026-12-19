@@ -202,6 +202,81 @@ test('asynchronous lookup rechecks permission and cannot overwrite a competing c
   assert.equal(s.q.snapshot().events.filter(e=>e.event==='VERIFIED').length,1);
 });
 
+test('receipt collision across concurrent verifiers holds the second action without resending',async t=>{
+  const s=setup(t);
+  const [a,b]=await s.approve();
+  await s.q.dispatchBatch('dispatch',[a,b]);
+  const collision=key=>({...s.desk.lookup(key),id:'desk-same'});
+  let release;
+  s.lookup=key=>new Promise(resolve=>{ release=()=>resolve(collision(key)); });
+  const delayed=s.open().reconcileAsync('verify',b);
+  s.lookup=collision;
+  assert.equal(s.q.reconcile('verify',a),'VERIFIED');
+  release();
+  assert.equal(await delayed,'UNKNOWN');
+  const reopened=s.open();
+  assert.equal(await reopened.reconcileAsync('verify',a),'VERIFIED');
+  assert.equal(reopened.reconcile('verify',b),'UNKNOWN');
+  assert.deepEqual(reopened.snapshot().actions.map(row=>row.receipt),['desk-same',null]);
+  assert.equal(reopened.snapshot().events.filter(e=>e.event==='VERIFIED').length,1);
+  assert.throws(()=>reopened.recordOutcome('outcome',b,{}),/Verified ticket required/);
+  assert.deepEqual(await reopened.dispatchBatch('dispatch',[a,b]),['VERIFIED','UNKNOWN']);
+  s.lookup=undefined;
+  assert.equal(await reopened.reconcileAsync('verify',b),'VERIFIED');
+  assert.deepEqual(reopened.snapshot().actions.map(row=>row.receipt),['desk-same',s.desk.lookup(b).id]);
+  assert.equal(s.writes,2);
+});
+
+test('receipt storage refuses duplicate IDs even on direct SQL writes',async t=>{
+  const s=setup(t);
+  const [a,b]=await s.approve();
+  await s.q.dispatchBatch('dispatch',[a,b]);
+  for(const key of [a,b]) assert.equal(s.q.reconcile('verify',key),'VERIFIED');
+  const db=new DatabaseSync(s.file);
+  try {
+    assert.throws(()=>db.prepare('UPDATE actions SET receipt=? WHERE key=?').run(s.desk.lookup(a).id,b),
+      /UNIQUE constraint failed: actions.receipt/);
+  } finally { db.close(); }
+});
+
+test('receipt migration stops on ambiguous legacy records without rewriting history',async t=>{
+  const s=setup(t);
+  const [a,b]=await s.approve();
+  await s.q.dispatchBatch('dispatch',[a,b]);
+  for(const key of [a,b]) assert.equal(s.q.reconcile('verify',key),'VERIFIED');
+  const db=new DatabaseSync(s.file);
+  try {
+    db.exec('DROP INDEX IF EXISTS actions_receipt_unique; DROP INDEX IF EXISTS actions_invalid_receipt');
+    const set=db.prepare('UPDATE actions SET receipt=? WHERE key=?');
+    const history=s.q.snapshot().events;
+    for(const receipt of [s.desk.lookup(a).id,null,' ', 'bad\0id']) {
+      set.run(receipt,b);
+      assert.throws(()=>s.open(),/receipt/i);
+      assert.deepEqual(s.q.snapshot().events,history);
+      assert.equal(db.prepare('SELECT receipt IS ? AS unchanged FROM actions WHERE key=?').get(receipt,b).unchanged,1);
+      assert.equal(db.prepare("SELECT name FROM sqlite_schema WHERE name='actions_receipt_unique'").get(),undefined);
+    }
+    set.run(s.desk.lookup(b).id,b);
+    assert.equal(s.open().reconcile('verify',b),'VERIFIED');
+    db.prepare("UPDATE actions SET state='UNKNOWN' WHERE key=?").run(b);
+    assert.throws(()=>s.open(),/receipt/i);
+  } finally { db.close(); }
+});
+
+test('receipt readback holds malformed provider IDs without recording them',async t=>{
+  const s=setup(t);
+  const [key]=await s.approve(['C0']);
+  await s.q.dispatchBatch('dispatch',[key]);
+  for(const id of [' desk-1','desk-1 ','desk\0id','desk\nid','\ud800','x'.repeat(1000)]) {
+    s.lookup=k=>({...s.desk.lookup(k),id});
+    assert.equal(s.q.reconcile('verify',key),'UNKNOWN');
+    assert.equal(s.q.snapshot().actions[0].receipt,null);
+  }
+  s.lookup=undefined;
+  assert.equal(s.q.reconcile('verify',key),'VERIFIED');
+  assert.equal(s.writes,1);
+});
+
 test('outcomes require linked operator evidence and persist independently of receipts',async t=>{
   const s=setup(t);
   const [key,other]=await s.approve();
@@ -228,4 +303,24 @@ test('outcomes require linked operator evidence and persist independently of rec
   assert.deepEqual(snapshot.outcomes,[one,two]);
   assert.deepEqual(snapshot.actions.map(a=>a.state),['VERIFIED','VERIFIED']);
   assert.equal(snapshot.events.filter(e=>e.event==='OUTCOME').length,2);
+});
+
+test('site scope added after approval invalidates the old approvals even after restart and reversal',async t=>{
+  const s=setup(t);
+  const keys=await s.approve();
+  const previous=s.view;
+  const old=previous.context;
+  s.view={...previous,context:{...old,pin:{...old.pin,site:{siteId:'S1',region:'west'}}}};
+  await assert.rejects(s.q.dispatchBatch('dispatch',keys),/site.*read.only/i);
+  s.view=previous;
+  const reopened=s.open();
+  assert.deepEqual(await reopened.dispatchBatch('dispatch',keys),['BLOCKED','BLOCKED']);
+  const {events,actions}=reopened.snapshot();
+  assert.deepEqual(actions.map(a=>a.state),['BLOCKED','BLOCKED']);
+  const holds=events.filter(e=>e.event==='BLOCKED');
+  assert.deepEqual(holds.map(e=>e.key),keys);
+  for(const item of holds) assert.match(item.detail,/site scope changed/i);
+  assert.equal(events.some(e=>e.event==='DISPATCHING'),false);
+  assert.equal(s.writes,0);
+  assert.equal(s.desk.count(),0);
 });

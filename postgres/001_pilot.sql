@@ -97,6 +97,8 @@ BEGIN
     OR NEW.n_orders <> (SELECT count(*) FROM commitment WHERE tenant=NEW.tenant AND version=NEW.version)
     OR NEW.n_tickets <> (SELECT count(*) FROM ticket WHERE tenant=NEW.tenant AND version=NEW.version)
     THEN RAISE EXCEPTION 'invalid or incomplete publication' USING ERRCODE='23514'; END IF;
+  -- Include direct ingestion clients in the bridge's tenant publication order.
+  PERFORM pg_advisory_xact_lock(hashtextextended('rkv-publish:' || NEW.tenant,0));
   NEW.published_at := clock_timestamp();
   RETURN NEW;
 END $$;
@@ -111,42 +113,97 @@ CREATE TABLE intent (
   tenant text NOT NULL, action_id text NOT NULL, version text NOT NULL,
   customer_id text NOT NULL, incident text NOT NULL, destination text NOT NULL,
   kind text NOT NULL CHECK (kind='internal_review'),
-  proposer name NOT NULL DEFAULT session_user CHECK (proposer=session_user),
+  proposer name NOT NULL DEFAULT session_user,
   digest text NOT NULL CHECK (digest ~ '^[0-9a-f]{64}$'),
   evidence jsonb NOT NULL CHECK (jsonb_typeof(evidence)='object' AND evidence <> '{}'::jsonb),
   cutoff timestamptz NOT NULL,
   PRIMARY KEY (tenant,action_id),
-  UNIQUE (tenant,incident,customer_id,destination,kind),
+  UNIQUE (tenant,incident,customer_id,destination,kind,version),
+  UNIQUE (tenant,incident,customer_id,destination,kind,digest),
+  UNIQUE (tenant,action_id,incident,customer_id,destination,kind),
   UNIQUE (tenant,action_id,digest,proposer),
   FOREIGN KEY (tenant,version,customer_id) REFERENCES customer,
   FOREIGN KEY (tenant,proposer) REFERENCES principal(tenant,login)
 );
 CREATE TABLE approval (
   tenant text NOT NULL, action_id text NOT NULL, digest text NOT NULL, proposer name NOT NULL,
-  reviewer name NOT NULL DEFAULT session_user CHECK (reviewer=session_user AND reviewer<>proposer),
+  reviewer name NOT NULL DEFAULT session_user CHECK (reviewer<>proposer),
   approved_at timestamptz NOT NULL DEFAULT clock_timestamp(),
   PRIMARY KEY (tenant,action_id),
   FOREIGN KEY (tenant,action_id,digest,proposer) REFERENCES intent(tenant,action_id,digest,proposer),
   FOREIGN KEY (tenant,reviewer) REFERENCES principal(tenant,login)
 );
+-- Identity is stamped on insert. Do not compare historical identities to
+-- the restore operator in CHECK constraints. Application roles cannot set them.
+CREATE TABLE dispatch_claim (
+  tenant text NOT NULL, action_id text NOT NULL,
+  incident text NOT NULL, customer_id text NOT NULL, destination text NOT NULL, kind text NOT NULL,
+  claimed_by name NOT NULL DEFAULT session_user,
+  claimed_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+  PRIMARY KEY (tenant,action_id),
+  UNIQUE (tenant,incident,customer_id,destination,kind),
+  FOREIGN KEY (tenant,action_id,incident,customer_id,destination,kind)
+    REFERENCES intent(tenant,action_id,incident,customer_id,destination,kind),
+  FOREIGN KEY (tenant,action_id) REFERENCES approval,
+  FOREIGN KEY (tenant,claimed_by) REFERENCES principal(tenant,login)
+);
 CREATE TABLE receipt (
   tenant text NOT NULL, action_id text NOT NULL, external_id text NOT NULL,
-  verifier name NOT NULL DEFAULT session_user CHECK (verifier=session_user),
+  verifier name NOT NULL DEFAULT session_user,
   readback jsonb NOT NULL CHECK (jsonb_typeof(readback)='object' AND readback<>'{}'::jsonb),
   verified_at timestamptz NOT NULL DEFAULT clock_timestamp(),
   PRIMARY KEY (tenant,action_id), UNIQUE (tenant,external_id),
-  FOREIGN KEY (tenant,action_id) REFERENCES approval,
+  FOREIGN KEY (tenant,action_id) REFERENCES dispatch_claim,
   FOREIGN KEY (tenant,verifier) REFERENCES principal(tenant,login)
 );
 CREATE TABLE outcome (
   tenant text NOT NULL, action_id text NOT NULL, source_ref text NOT NULL,
-  observed_by name NOT NULL DEFAULT session_user CHECK (observed_by=session_user),
+  observed_by name NOT NULL DEFAULT session_user,
   result text NOT NULL CHECK (result IN ('completed','cancelled')),
   observed_at timestamptz NOT NULL,
   PRIMARY KEY (tenant,action_id), UNIQUE (tenant,source_ref),
   FOREIGN KEY (tenant,action_id) REFERENCES receipt,
   FOREIGN KEY (tenant,observed_by) REFERENCES principal(tenant,login)
 );
+
+-- A new approval belongs to exactly one revision. Never overwrite history.
+-- A replacement must use the latest published source and a fresh digest.
+-- Shared transaction locks allow concurrent reviewers but exclude publication.
+CREATE FUNCTION require_current_revision() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+  revision rkv.intent%ROWTYPE;
+BEGIN
+  IF NEW.tenant IS DISTINCT FROM rkv.my_tenant() OR current_setting('transaction_isolation') <> 'read committed'
+    THEN RAISE EXCEPTION 'invalid scope or isolation' USING ERRCODE='42501'; END IF;
+  PERFORM pg_advisory_xact_lock_shared(hashtextextended('rkv-publish:' || NEW.tenant,0));
+  IF TG_TABLE_NAME = 'intent' THEN
+    revision := NEW;
+  ELSE
+    SELECT * INTO revision FROM rkv.intent i WHERE i.tenant=NEW.tenant AND i.action_id=NEW.action_id;
+  END IF;
+  IF NOT EXISTS (SELECT FROM rkv.active_snapshot s WHERE s.tenant=revision.tenant
+      AND s.version=revision.version AND s.valid_until>clock_timestamp())
+    OR EXISTS (SELECT FROM rkv.dispatch_claim c WHERE c.tenant=revision.tenant
+      AND c.incident=revision.incident AND c.customer_id=revision.customer_id
+      AND c.destination=revision.destination AND c.kind=revision.kind)
+    THEN RAISE EXCEPTION 'inactive revision or operation already claimed' USING ERRCODE='23514'; END IF;
+  RETURN NEW;
+END $$;
+REVOKE ALL ON FUNCTION require_current_revision() FROM PUBLIC;
+CREATE TRIGGER current_revision BEFORE INSERT ON intent FOR EACH ROW EXECUTE FUNCTION require_current_revision();
+CREATE TRIGGER current_revision BEFORE INSERT ON approval FOR EACH ROW EXECUTE FUNCTION require_current_revision();
+
+-- Check active membership without exposing the principal directory.
+CREATE FUNCTION active_grant(p_tenant text, actor name, group_name name)
+RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp
+AS $$
+  SELECT EXISTS (SELECT 1 FROM rkv.principal p JOIN pg_roles r ON r.rolname=p.login
+    WHERE p.tenant=rkv.my_tenant() AND p.tenant=p_tenant AND p.login=actor
+      AND p.enabled AND r.rolcanlogin AND pg_has_role(r.oid,group_name,'USAGE'))
+$$;
+REVOKE ALL ON FUNCTION active_grant(text,name,name) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION active_grant(text,name,name) TO rkv_dispatch;
 
 -- An approval row doubles as a durable outbox entry. This view is a read-only
 -- eligibility projection. It does not claim work or make retries safe.
@@ -155,13 +212,34 @@ CREATE VIEW pending_review WITH (security_invoker=true) AS
   FROM intent i JOIN approval a USING(tenant,action_id)
   JOIN active_snapshot s USING(tenant,version)
   LEFT JOIN receipt r USING(tenant,action_id)
-  WHERE r.action_id IS NULL AND least(i.cutoff,s.valid_until)>clock_timestamp();
+  WHERE r.action_id IS NULL AND least(i.cutoff,s.valid_until)>clock_timestamp()
+    AND rkv.active_grant(i.tenant,i.proposer,'rkv_plan')
+    AND rkv.active_grant(i.tenant,a.reviewer,'rkv_review');
+
+-- One admission per business operation across revisions and workers. The caller must
+-- commit before any sandbox effect. Unknown outcomes require read-back.
+CREATE FUNCTION claim_review(p_action_id text) RETURNS boolean
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE scope text := rkv.my_tenant();
+BEGIN
+  IF scope IS NULL OR current_setting('transaction_isolation') <> 'read committed' THEN RETURN false; END IF;
+  PERFORM pg_advisory_xact_lock_shared(hashtextextended('rkv-publish:' || scope,0));
+  IF NOT rkv.active_grant(scope,session_user,'rkv_dispatch') THEN RETURN false; END IF;
+  INSERT INTO rkv.dispatch_claim(tenant,action_id,incident,customer_id,destination,kind)
+    SELECT i.tenant,i.action_id,i.incident,i.customer_id,i.destination,i.kind FROM rkv.pending_review i
+    WHERE i.tenant=scope AND i.action_id=p_action_id
+    ON CONFLICT DO NOTHING;
+  RETURN FOUND;
+END $$;
+REVOKE ALL ON FUNCTION claim_review(text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION claim_review(text) TO rkv_dispatch;
+
 
 DO $$
 DECLARE t text;
 BEGIN
   FOREACH t IN ARRAY ARRAY['snapshot','customer','resource','commitment','ticket',
-                            'intent','approval','receipt','outcome'] LOOP
+                            'intent','approval','dispatch_claim','receipt','outcome'] LOOP
     EXECUTE format('ALTER TABLE %I ENABLE ROW LEVEL SECURITY',t);
     EXECUTE format('ALTER TABLE %I FORCE ROW LEVEL SECURITY',t);
     EXECUTE format('CREATE POLICY scoped ON %I USING (tenant = (SELECT rkv.my_tenant()))
@@ -177,12 +255,13 @@ GRANT INSERT (tenant,version,captured_at,valid_until,source_pin,n_customers,n_re
       UPDATE (published_at) ON snapshot TO rkv_ingest;
 GRANT INSERT ON customer,resource,commitment,ticket TO rkv_ingest;
 GRANT SELECT ON active_snapshot TO rkv_ingest,rkv_plan,rkv_dispatch;
-GRANT INSERT ON intent TO rkv_plan;
+GRANT INSERT (tenant,action_id,version,customer_id,incident,destination,kind,digest,evidence,cutoff) ON intent TO rkv_plan;
 GRANT SELECT ON intent TO rkv_plan,rkv_review,rkv_dispatch,rkv_verify;
 GRANT INSERT (tenant,action_id,digest,proposer) ON approval TO rkv_review;
 GRANT SELECT ON approval TO rkv_review,rkv_dispatch,rkv_verify;
-GRANT SELECT ON snapshot,pending_review TO rkv_dispatch;
+GRANT SELECT ON snapshot,pending_review,dispatch_claim TO rkv_dispatch;
 GRANT INSERT (tenant,action_id,external_id,readback) ON receipt TO rkv_verify;
 GRANT SELECT ON receipt TO rkv_verify,rkv_dispatch,rkv_outcome;
-GRANT SELECT,INSERT ON outcome TO rkv_outcome;
+GRANT SELECT ON outcome TO rkv_outcome;
+GRANT INSERT (tenant,action_id,source_ref,result,observed_at) ON outcome TO rkv_outcome;
 COMMIT;

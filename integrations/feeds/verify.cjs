@@ -113,6 +113,16 @@ function checkPair(orders, support, {tenant = 'demo', asOf = new Date(), maxAgeH
       throw new FeedProblem('content_mismatch', read.feed + ' manifest contradicts itself: its whole-set fingerprint does not match its records.');
     }
   }
+  // Even a source with consistent fingerprints can include an impossible update.
+  // Compare to that source's own capture, after diagnosing any content mismatch.
+  for (const {feed, manifest, items} of [orders, support]) {
+    const capture = Date.parse(manifest.captured_at);
+    for (const item of items) {
+      if (!isIso(item.updated_at) || Date.parse(item.updated_at) > capture) {
+        throw new FeedProblem('invalid_record', 'Invalid source modification time for ' + feed + ' record ' + item[ID_KEYS[feed]]);
+      }
+    }
+  }
   // Control total: the plain sum a finance person would compare.
   const total = rows.reduce((sum, row) => sum + row.amount, 0);
   if (total !== orders.manifest.expected_total_cents) {

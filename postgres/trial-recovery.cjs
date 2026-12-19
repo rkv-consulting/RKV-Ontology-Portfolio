@@ -1,0 +1,281 @@
+'use strict';
+// Disposable synthetic cluster only. Never accept or inherit a database endpoint.
+const assert = require('node:assert/strict');
+const {spawn, spawnSync} = require('node:child_process');
+const {randomBytes} = require('node:crypto');
+const {mkdtempSync, readFileSync, writeFileSync, rmSync, existsSync} = require('node:fs');
+const {join} = require('node:path');
+const {tmpdir} = require('node:os');
+const {createServer} = require('node:net');
+const {once} = require('node:events');
+const {setTimeout: delay} = require('node:timers/promises');
+const {exportPair,versionFor} = require('./export.cjs');
+
+assert.ok(process.getuid?.() > 0, 'Use a non-root POSIX account with PostgreSQL 17 on PATH');
+process.umask(0o077);
+const root = mkdtempSync(join(tmpdir(),'rkv-trial-'));
+const base = {PATH:process.env.PATH, HOME:root, LC_ALL:'C', TZ:'UTC'};
+const credentials = {};
+const pass = name => credentials[name] ??= randomBytes(24).toString('hex');
+const checks = [], clients = new Set();
+const args = ['-X','-w','-qAt','-v','ON_ERROR_STOP=1','-v','VERBOSITY=verbose'];
+const admin = 'postgres';
+let data, endpoint;
+function run(bin, argv, env=base, input) {
+  const out = spawnSync(bin,argv,{env,cwd:root,input,encoding:'utf8',timeout:30000});
+  if(out.error) throw out.error;
+  // Never echo the command's input or a failing password assignment.
+  assert.equal(out.status,0,bin+' '+out.stderr.replace(/[0-9a-f]{48}/g,'[redacted]'));
+  return out.stdout.trim();
+}
+function db(user=admin, name='trial') {
+  return {...base,...endpoint,PGUSER:user,PGPASSWORD:pass(user),PGAPPNAME:name,
+    PGCONNECT_TIMEOUT:'4',PGOPTIONS:'-c statement_timeout=15000 -c idle_in_transaction_session_timeout=30000'};
+}
+const sql = (q,user) => run('psql',args,db(user),q);
+const control = (...options) => run('pg_ctl',['-D',data,'-w','-t','20',...options]);
+async function boot() {
+  const probe = createServer();
+  probe.listen(0,'127.0.0.1');
+  await once(probe,'listening');
+  const port = probe.address().port;
+  await new Promise(resolve => probe.close(resolve));
+  endpoint = {PGHOST:'127.0.0.1', PGPORT:String(port),PGDATABASE:'rkv_test'};
+  control('-l',data+'.log','-o','-h 127.0.0.1 -p '+port+' -c unix_socket_directories= -c jit=off','start');
+}
+async function init(name) {
+  data = join(root,name);
+  const pw = data+'.pw';
+  writeFileSync(pw,pass(admin)+'\n');
+  run('initdb',['--no-locale','-E','UTF8','--auth=scram-sha-256','--pwfile='+pw,'-U',admin,'-D',data]);
+  rmSync(pw);
+  await boot();
+  run('createdb',['-w','rkv_test'],{...db(),PGDATABASE:'postgres'});
+  assert.equal(sql('SHOW data_directory;'),require('node:fs').realpathSync(data));
+  assert.equal(sql('SHOW fsync; SHOW synchronous_commit; SHOW transaction_isolation;'),'on\non\nread committed');
+}
+// Start one actual login. While open, the caller can hold an uncommitted transaction.
+function client(name,user,q,hold=false) {
+  const child=spawn('psql',args,{env:db(user,name),cwd:root,timeout:25000});
+  clients.add(child);
+  let stdout='',stderr='';
+  child.stdout.on('data',d=>{stdout+=d;});
+  child.stderr.on('data',d=>{stderr+=d;});
+  child.stdin.on('error',()=>{}); // Expected when the database is deliberately interrupted.
+  const result = new Promise((resolve,reject)=>{
+    child.once('error',reject);
+    child.once('close',code=>{clients.delete(child);resolve({code,stdout:stdout.trim(),stderr});});
+  });
+  child.stdin.write(q+'\n');
+  if(!hold) child.stdin.end();
+  return async (tail='',failure=null)=>{
+    if(tail) child.stdin.end(tail+'\n');
+    const out = await result;
+    if(failure) {
+      assert.notEqual(out.code,0,name+' unexpectedly succeeded');
+      assert.match(out.stderr,failure);
+    } else assert.equal(out.code,0,name+' '+out.stderr);
+    return out.stdout;
+  };
+}
+async function waitFor(name,condition="state='idle in transaction'") {
+  const deadline=Date.now()+4500;
+  while(Date.now()<deadline) {
+    if(sql("SELECT count(*) FROM pg_stat_activity WHERE application_name='"+name+"' AND "+condition)==='1')return;
+    await delay(25);
+  }
+  throw Error('Did not observe required transaction state for '+name);
+}
+const blockedBy = name => "(SELECT pid FROM pg_stat_activity WHERE application_name='"+name+"')=ANY(pg_blocking_pids(pid))";
+const users={writer:'ingest',writer2:'ingest',other:'ingest',planner:'plan',planner2:'plan',
+  reviewer:'review',sender:'dispatch',sender2:'dispatch',sender3:'dispatch',other_sender:'dispatch',checker:'verify',observer:'outcome'};
+const pending = "SELECT action_id FROM rkv.pending_review ORDER BY action_id;";
+const claim = id => "SELECT rkv.claim_review('"+id+"');";
+const receipt = id => "INSERT INTO rkv.receipt(tenant,action_id,external_id,readback) VALUES('A','"+id+"','desk-"+id+"','{\"test\":true}');";
+function approve(id,digest="a") {
+  return "INSERT INTO rkv.approval(tenant,action_id,digest,proposer) VALUES('A','"+id+"',repeat('"+digest+"',64),'planner');";
+}
+async function trial() {
+  const version=run('postgres',['--version']);
+  assert.match(version,/PostgreSQL\) 17\./);
+  await init('postgres');
+  const smoke=run('psql',[...args,'-f',join(__dirname,'001_pilot.sql'),'-f',join(__dirname,'smoke.sql')],db());
+  assert.match(smoke,/all pilot checks completed/);
+  assert.match(run(process.execPath,[join(__dirname,'bridge-smoke.cjs')],db()),/bridge passed/);
+  checks.push('Existing SQL smoke and Node bridge smoke');
+  for(const [login,role] of Object.entries(users)) {
+    sql("CREATE ROLE "+login+" LOGIN PASSWORD '"+pass(login)+"' IN ROLE rkv_"+role+";"+
+        "INSERT INTO rkv.principal(login,tenant,sponsor) VALUES('"+login+"','"+(login.startsWith('other')?'B':'A')+"','trial');");
+  }
+  const now=Date.now(), captured=new Date(now-60000).toISOString();
+  const pair={asOf:now,validUntil:now+600000,pin:{tenant:'A',captured_at:captured,time_origin:captured,
+    orders:{snapshot_id:'o1',batch_id:'b1'},support:{snapshot_id:'s1',batch_id:'b2'}},
+    rows:[{tenant:'A',id:'K1',customer:'C1',resource:'R1',planned:1,due:2,amount:12345,state:'open',ticket:false}]};
+  const publish=exportPair(pair);
+  const held=client('gate','writer',"BEGIN; SELECT pg_advisory_xact_lock(hashtextextended('rkv-publish:A',0));",true);
+  await waitFor('gate');
+  const a=client('loader1','writer',publish), b=client('loader2','writer2',publish);
+  await Promise.all(['loader1','loader2'].map(name=>waitFor(name,blockedBy('gate'))));
+  assert.equal(sql('SELECT count(*) FROM rkv.active_snapshot;','planner'),'0');
+  await held('COMMIT;');
+  await Promise.all([a(),b()]);
+  const source="SELECT count(*),sum(amount_usd_cents) FROM rkv.commitment JOIN rkv.active_snapshot USING (tenant,version);";
+  assert.equal(sql(source,'writer'),'1|12345');
+  assert.equal(sql(source,'other'),'0|');
+  assert.equal(sql('SELECT count(*) FROM rkv.snapshot;','planner'),'1');
+  checks.push('Two blocked publishers replay one version and a separate tenant sees zero commitments');
+  const intent = (id,incident,cutoff="now()+interval '5 minutes'",revision=pair,digest="a") =>
+    "INSERT INTO rkv.intent(tenant,action_id,version,customer_id,incident,destination,kind,digest,evidence,cutoff) "+
+    "VALUES('A','"+id+"','"+versionFor(revision)+"','C1','"+incident+"','desk','internal_review',repeat('"+digest+"',64),"+
+    "'{\"orders\":[\"K1\"]}',"+cutoff+");";
+  const leader=client('first','planner','BEGIN; '+intent('a1','i1'),true);
+  await waitFor('first');
+  const follower=client('second','planner2',intent('duplicate','i1'));
+  await waitFor('second',blockedBy('first'));
+  await leader('COMMIT;');
+  await follower('',/23505/);
+  assert.equal(sql('SELECT action_id FROM rkv.intent;','reviewer'),'a1');
+  checks.push('Competing planners for one business key serialize and the loser gets SQLSTATE 23505');
+  sql(intent('a2','i2')+intent('expired','i3',"now()-interval '5 minutes'"),'planner');
+  sql(approve('a1')+approve('a2')+approve('expired'),'reviewer');
+  await client('no_claim','checker',receipt('a1'))('',/23503/);
+  await client('no_dispatch','planner',claim('a1'))('',/42501/);
+  assert.equal(sql(claim('expired')+claim('missing'),'sender2'),'f\nf');
+  assert.equal(sql(claim('a1'),'other_sender'),'f');
+  checks.push('Unclaimed receipt, wrong role, expired, missing and other-tenant work are denied');
+  const left=client('left','sender','BEGIN; '+pending,true);
+  const right=client('right','sender2','BEGIN; '+pending,true);
+  await Promise.all([waitFor('left'),waitFor('right')]);
+  sql("UPDATE rkv.principal SET enabled=false WHERE login='sender';");
+  assert.equal(await left("SELECT count(*) FROM rkv.pending_review; COMMIT;"),'a1\na2\n0');
+  assert.equal(await right('COMMIT;'),'a1\na2');
+  assert.equal(sql(claim('a1'),'sender'),'f');
+  for(const actor of ['planner','reviewer']) {
+    sql("UPDATE rkv.principal SET enabled=false WHERE login='"+actor+"';");
+    assert.equal(sql(pending,'sender2'),'');
+    assert.equal(sql(claim('a1'),'sender2'),'f');
+    sql("UPDATE rkv.principal SET enabled=true WHERE login='"+actor+"';");
+  }
+  for (const [revoke,restore] of [
+    ['REVOKE rkv_plan FROM planner;', 'GRANT rkv_plan TO planner;'],
+    ['REVOKE rkv_review FROM reviewer;', 'GRANT rkv_review TO reviewer;'],
+    ['ALTER ROLE reviewer NOLOGIN;', 'ALTER ROLE reviewer LOGIN;']
+  ]) {
+    sql(revoke);
+    assert.equal(sql(pending,'sender2'),'');
+    assert.equal(sql(claim('a1'),'sender2'),'f');
+    sql(restore);
+  }
+  checks.push('Two readers see the same work. Revoked bindings, revoked memberships and disabled reviewer login block claims.');
+  const winner=client('claim_winner','sender2','BEGIN; '+claim('a1'),true);
+  await waitFor('claim_winner');
+  const competitor=client('claim_loser','sender3','BEGIN; '+claim('a1'),true);
+  // Accept either a wait on the winner or an immediate rejection by a skip-locked implementation.
+  await waitFor('claim_loser',"(state='idle in transaction' OR "+blockedBy('claim_winner')+")");
+  assert.equal(await winner('COMMIT;'),'t');
+  assert.equal(await competitor('COMMIT;'),'f');
+  assert.equal(sql("BEGIN; "+claim('a2')+" ROLLBACK;",'sender2'),'t');
+  assert.equal(sql(claim('a2'),'sender3'),'t');
+  assert.equal(sql(pending,'sender2'),'a1\na2'); // Observation alone does not reserve a send.
+  checks.push('Two dispatch transactions overlap. One wins a1. Rolled-back a2 is claimable again.');
+  sql(receipt('a1'),'checker');
+  assert.equal(sql('SELECT count(*) FROM rkv.outcome;','observer'),'0');
+  sql("INSERT INTO rkv.outcome(tenant,action_id,source_ref,result,observed_at) VALUES('A','a1','source1','completed',now());",'observer');
+  const interrupted=client('inflight','checker','BEGIN; '+receipt('a2'),true);
+  await waitFor('inflight');
+  assert.equal(sql(pending,'sender2'),'a2');
+  control('-m','immediate','stop');
+  await interrupted('SELECT 1;',/connection|terminat|server closed/i);
+  await boot();
+  assert.match(readFileSync(data+'.log','utf8'),/automatic recovery in progress|redo starts at/);
+  function verify() {
+    assert.equal(sql(source,'writer'),'1|12345');
+    assert.equal(sql(source,'other'),'0|');
+    assert.equal(sql(pending,'sender'),'');
+    assert.equal(sql(pending,'sender2'),'a2');
+    assert.equal(sql('SELECT action_id,external_id,verifier FROM rkv.receipt;','checker'),'a1|desk-a1|checker');
+    assert.equal(sql('SELECT action_id,result,observed_by FROM rkv.outcome;','observer'),'a1|completed|observer');
+    assert.equal(sql('SELECT action_id,claimed_by FROM rkv.dispatch_claim ORDER BY action_id;','sender2'),'a1|sender2\na2|sender3');
+    assert.equal(sql('SELECT count(*) FROM rkv.dispatch_claim;','other_sender'),'0');
+    assert.equal(sql(claim('a1')+claim('a2'),'sender2'),'f\nf');
+    assert.equal(sql('SELECT DISTINCT proposer,reviewer FROM rkv.approval;','reviewer'),'planner|reviewer');
+  }
+  verify();
+  checks.push('Immediate server stop and WAL recovery retain the committed receipt only. No completion inferred.');
+  run('pg_dumpall',['-w','--roles-only','--no-role-passwords','-f',join(root,'roles.sql')],db());
+  run('pg_dump',['-w','-Fc','-f',join(root,'data.dump')],db());
+  const backup=join(root,'basebackup');
+  const replication=db();
+  delete replication.PGOPTIONS;
+  run('pg_basebackup',['-w','-c','fast','-X','stream','-D',backup],replication);
+  run('pg_verifybackup',[backup]);
+  control('-m','fast','stop');
+  // Boot the verified physical backup on its own fresh port, with the source stopped.
+  data=backup;
+  await boot();
+  assert.equal(sql('SHOW data_directory;'),require('node:fs').realpathSync(backup));
+  verify();
+  checks.push('Physical base backup, manifest verification and independent boot preserve checked invariants');
+  control('-m','fast','stop');
+  await init('restored');
+  // Use the same bootstrap role since it is the grantor of these memberships.
+  // It already exists after initdb. Keep the password assigned by initdb.
+  const roles=readFileSync(join(root,'roles.sql'),'utf8');
+  assert.equal(roles.match(/^CREATE ROLE postgres;$/gm)?.length,1);
+  sql(roles.replace(/^CREATE ROLE postgres;$/m,''));
+  run('pg_restore',['-w','--single-transaction','-d','rkv_test',join(root,'data.dump')],db());
+  for(const login of Object.keys(users)){
+    delete credentials[login];
+    sql("ALTER ROLE "+login+" PASSWORD '"+pass(login)+"';");
+  }
+  verify();
+  checks.push('Logical restore in a distinct empty cluster with fresh trial passwords preserves checked invariants');
+  await client('claim_override','sender2',
+    "INSERT INTO rkv.dispatch_claim(tenant,action_id,claimed_by) VALUES('A','expired','sender3');")('',/42501/);
+  await client('actor_override','planner2',
+    intent('forged','i5').replace('kind,digest', 'kind,proposer,digest').replace("',repeat(", "','planner',repeat("))('',/42501/);
+  sql(intent('old','i4')+intent('awaiting','i5'),'planner');
+  sql(approve('old'),'reviewer');
+  assert.equal(sql(pending,'sender3'),'a2\nold');
+  const updated=structuredClone(pair);
+  updated.pin.captured_at=new Date(now-30000).toISOString();
+  updated.pin.orders.snapshot_id='o2';
+  updated.pin.support.snapshot_id='s2';
+  updated.rows[0].amount=12400;
+  const publication=exportPair(updated);
+  assert.match(publication,/COMMIT;\s*$/);
+  const publishing=client('publishing','writer2',publication.replace(/COMMIT;\s*$/,''),true);
+  await waitFor('publishing');
+  const overtaken=client('overtaken','sender3',claim('old'));
+  await waitFor('overtaken',blockedBy('publishing'));
+  await publishing('COMMIT;');
+  assert.equal(await overtaken(),'f');
+  assert.equal(sql(source,'writer'),'1|12400');
+  assert.equal(sql(pending,'sender3'),'');
+  assert.equal(sql(claim('old'),'sender3'),'f');
+  assert.equal(sql('SELECT count(*) FROM rkv.dispatch_claim;','sender3'),'2');
+  checks.push('Restored database accepts a new capture and prevents first dispatch of superseded work');
+  const revise=(id,incident,digest='b')=>intent(id,incident,undefined,updated,digest);
+  await client('stale','planner',intent('old2','i6'))('',/23514/);
+  await client('stale_approval','reviewer',approve('awaiting'))('',/23514/);
+  await client('postclaim','planner',revise('repeat','i2'))('',/23514/);
+  await client('postreceipt','planner',revise('repeat2','i1'))('',/23514/);
+  await client('old_digest','planner',revise('copy','i4','a'))('',/23505/);
+  await client('old_id','planner',revise('old','i4'))('',/23505/);
+  sql(revise('new','i4'),'planner');
+  await client('duplicate_revision','planner',revise('another','i4','c'))('',/23505/);
+  assert.equal(sql(claim('new'),'sender2'),'f');
+  await client('wrong_digest','reviewer',approve('new'))('',/23503/);
+  sql(approve('new','b'),'reviewer');
+  assert.equal(sql(pending,'sender2'),'new');
+  assert.equal(sql(claim('old')+claim('new')+claim('new'),'sender2'),'f\nt\nf');
+  assert.equal(sql("SELECT count(*) FROM rkv.dispatch_claim WHERE incident='i4';",'sender2'),'1');
+  assert.equal(sql("SELECT count(*) FROM rkv.approval WHERE action_id IN ('old','new');",'reviewer'),'2');
+  checks.push('Unclaimed work requires fresh approval on a distinct revision. A claim permanently excludes another admission.');
+  console.log(JSON.stringify({version,checks,externalWrites:0},null,2));
+}
+trial().catch(error=>{console.error(error);process.exitCode=1;}).finally(()=>{
+  for(const child of clients)child.kill();
+  if(data && existsSync(join(data,'postmaster.pid')))control('-m','fast','stop');
+  rmSync(root,{recursive:true,force:true});
+});

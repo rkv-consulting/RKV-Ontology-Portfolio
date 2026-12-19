@@ -239,6 +239,38 @@ test('record-level checks catch values the manifest IDs cannot', async t => {
   assert.notEqual(fingerprint([{order_id: 'A', x: 1}], 'order_id'), fingerprint([{order_id: 'A', x: 2}], 'order_id'));
 });
 
+for (const feed of ['orders', 'support']) {
+  test(feed + ' row time must fit its own snapshot even with fully matching fingerprints', async t => {
+    const {createFeed} = require('../../mock-feeds/shared/feed.cjs');
+    const {loadWorld} = require('../../mock-feeds/shared/dataset.cjs');
+    const {dir, urls, go} = await setup(t);
+    const capturedAt = '2026-12-18T11:59:00.000Z';
+    const read = updatedAt => {
+      const getFeed = name => {
+        // The companion source is newer. A comparison with the later capture would miss the error.
+        const world = loadWorld(name === feed ? {capturedAt} : {});
+        if (name === feed) {
+          const record = (name === 'orders' ? world.commitments : world.accounts)[0];
+          if (updatedAt === undefined) delete record.updated_at;
+          else record.updated_at = updatedAt;
+        }
+        return createFeed({feed: name, world, pageSize: 10});
+      };
+      const sources = {[urls.orders]: getFeed('orders'), [urls.support]: getFeed('support')};
+      return go({getJson: async url => {
+        const {origin, pathname} = new URL(url);
+        const source = sources[origin];
+        return pathname === '/manifest' ? source.manifest : source.page().body;
+      }});
+    };
+    for (const update of ['2026-12-18T11:59:00.001Z', undefined, 'today', '2026-12-18T11:59:00Z']) {
+      await assert.rejects(read(update), {code: 'invalid_record'});
+      assert.deepEqual(fs.readdirSync(dir), []);
+    }
+    assert.equal((await read(capturedAt)).orders, 9);
+  });
+}
+
 test('the pull command works from a terminal and explains a block', async t => {
   const {urls, dir} = await setup(t, {support: {scenario: 'wrong_organization'}});
   const healthy = mock.support.create();
