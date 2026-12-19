@@ -15,6 +15,24 @@ function reference(key) {
     <code class="full">${esc(value)}</code></details>`;
 }
 
+// A static export can outlive access to the original audit record.
+// Preserve operator guidance without embedding free-form event details.
+function eventGuidance(event) {
+  switch (event) {
+    case 'UNKNOWN':
+    case 'DISPATCHING': return 'Do not resend. Check the desk record. Escalate for human review if unresolved.';
+    case 'RECEIPT_DISPUTED': return 'Suspend outcome credit pending manual review.';
+    case 'VERIFIED': return 'Readback verified. Delivery remains unconfirmed by this event.';
+    case 'OUTCOME': return 'Review the recorded outcome against its supporting evidence.';
+    case 'BLOCKED': return 'Review the blocking condition with the operator before taking further action.';
+    case 'DEFERRED': return 'Recheck the source before proceeding.';
+    case 'ACKNOWLEDGED': return 'Desk returned a response. Verification pending.';
+    case 'PROPOSED': return 'Review the proposal before approval.';
+    case 'QUEUED': return 'Recheck authorization and evidence before dispatch.';
+    default: return 'Event details withheld from this export.';
+  }
+}
+
 function nextStep(state) {
   switch (state) {
     case 'VERIFIED': return 'The desk record matched. The owner still needs to confirm the customer outcome.';
@@ -118,7 +136,7 @@ function render({asOf, historical, forecast, actions, events, destinationCount, 
   const extra = forecast.cases.filter((c,i)=>i>=30 && !c.eligible);
   const history = events.map(e => `<tr>
     <td class="seq">#${esc(e.seq)}</td><td><b>${esc(e.actor)}</b><small>${time(e.at)}</small></td>
-    <td><b>${esc(e.event)}</b><div>${esc(e.detail)}</div></td><td>${reference(e.key)}</td>
+    <td><b>${esc(e.event)}</b><div>${esc(eventGuidance(e.event))}</div></td><td>${reference(e.key)}</td>
     </tr>`).join('');
   return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
@@ -180,9 +198,9 @@ ${decisionTable(visible)}
 ${extra.length ? `<details class="extra"><summary>Show ${quantity(extra.length)} additional held cases</summary>${decisionTable(extra)}</details>` : ''}
 ${historical ? `<div class="note"><b>Historical comparison.</b> At the original capture, ${esc(historical.expired)} of ${esc(historical.lateOrders)} projected delays had already passed their deadlines. The original exposed value was ${usd(historical.exposedCents)}. This rehearsal uses a separate decision window to demonstrate prevention.</div>` : ''}</section>
 <section id="events"><div class="intro"><h2>Activity log</h2>
-<p>Match each worker’s event to its action above. Expand a shortened key to inspect the full identifier.</p></div>
+<p>Guidance is based on the event type. Original notes are omitted. Match each worker’s event to its action above. Expand a shortened key to inspect the full identifier.</p></div>
 <div class="scroll" tabindex="0" role="region" aria-label="Activity log"><table aria-label="Activity log"><thead><tr>
-<th class="w7">Seq</th><th class="w25">Actor / time</th><th>Event and detail</th><th class="w25">Action key</th>
+<th class="w7">Seq</th><th class="w25">Actor / time</th><th>Event and guidance</th><th class="w25">Action key</th>
 </tr></thead><tbody>${history || '<tr><td colspan="4">No events recorded.</td></tr>'}</tbody></table></div></section>
 <footer>Offline snapshot · All workers and approvals are simulated. No live customer systems are connected.</footer>
 </main></body></html>`;
