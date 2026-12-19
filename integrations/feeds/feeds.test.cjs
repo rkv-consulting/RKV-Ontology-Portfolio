@@ -324,7 +324,7 @@ for (const [name, feed, after, code, message] of [
     const proposal = path.join(dir, 'proposal'), db = path.join(dir, 'demo.sqlite');
     run(outDir, proposal);
     await swap(feed, after);
-    await assert.rejects(executeLive(outDir, proposal, db, '--approve', {asOf: AS_OF, ...FAST, retries: 1, timeoutMs: 100}),
+    await assert.rejects(executeLive(outDir, proposal, db, '--approve', {asOf: AS_OF, ...FAST, retries: 1, timeoutMs: code === 'timeout' ? 100 : FAST.timeoutMs}),
       error => error.name === 'FeedProblem' && error.code === code && message.test(error.message));
     assert.equal(fs.existsSync(db), false, 'no ledger is created');
     // Putting the original system back makes the same proposal valid again.
