@@ -41,6 +41,8 @@ const reduceMotion=matchMedia('(prefers-reduced-motion: reduce)');
 let page=Object.hasOwn(pages,initial.get('page'))?initial.get('page'):'overview',site=sites.findIndex(s=>s.kind===initial.get('site')),mode='map',filter='All priorities',zoom=1,query='',expanded=page==='map',alarm,staged;
 const now=()=>new Date().toISOString();
 const scope=()=>site<0?'All sites':sites[site].name;
+const completeEntry=e=>Array.isArray(e?.ids)&&e.ids.every(id=>find(id));
+const visibleEntry=e=>completeEntry(e)&&(site<0||e.ids.every(id=>find(id).site===site));
 const scoped=()=>records.filter(r=>site<0||r.site===site);
 
 const match=(r,q)=>[r.id,r.title,r.owner,r.why,sites[r.site].name,sites[r.site].domain,pri[r.p]].join(' ').toLowerCase().includes(q.trim().toLowerCase());
@@ -85,7 +87,11 @@ function render(){
  let tasks=scoped().filter(r=>db.reviews[r.id]);
  html+='<div class="panel"><div class="panehead"><h2>Internal review tasks</h2><span class="badge">'+tasks.length+'</span></div><div class="padded muted">These local tasks track review work. Marking a review complete leaves its underlying business exception open.</div>'+(tasks.length?tasks.map(r=>'<button class="listrow" data-do="record:'+r.id+'"><span class="pill '+(db.reviews[r.id].state==='Reviewed'?'Done':'Medium')+'">'+db.reviews[r.id].state+'</span><div><strong>'+r.title+'</strong><small>'+r.id+' · '+r.owner+'</small></div><div class="grow"></div>'+icon('right')+'</button>').join(''):empty('No reviews here yet. Choose a record or ask Copilot to prepare a review.'))+'<div class="padded">'+btn('Open work queue','go:queue','queue')+'</div></div>'
  }
- if(page==='history')html+='<div class="panel"><div class="panehead"><h2>Local audit trail</h2></div>'+(db.log.filter(e=>site<0||e.ids.every(id=>find(id).site===site)).map(e=>'<button class="listrow" data-do="log:'+db.log.indexOf(e)+'">'+icon('history')+'<div><strong>'+esc(e.title)+'</strong><small>'+new Date(e.at).toLocaleString()+' · '+e.ids.length+' record'+(e.ids.length===1?'':'s')+'</small></div><div class="grow"></div>'+icon('right')+'</button>').join('')||empty('No actions yet. Copilot reviews and handoffs will appear here.'))+'</div>';
+ if(page==='history'){
+ const incomplete=!db.log.every(completeEntry);
+ const warning=incomplete?'<p role="status" data-history-warning>Some activity cannot be shown because records are unavailable. Refresh records before exporting.</p>':'';
+ html+='<div class="panel"><div class="panehead"><h2>Local audit trail</h2></div>'+warning+(db.log.filter(visibleEntry).map(e=>'<button class="listrow" data-do="log:'+db.log.indexOf(e)+'">'+icon('history')+'<div><strong>'+esc(e.title)+'</strong><small>'+new Date(e.at).toLocaleString()+' · '+e.ids.length+' record'+(e.ids.length===1?'':'s')+'</small></div><div class="grow"></div>'+icon('right')+'</button>').join('')||(incomplete?'':empty('No actions yet. Copilot reviews and handoffs will appear here.')))+'</div>';
+ }
  if(page==='chart'){
  let a=site<0?sites:[sites[site]];
  html+='<div class="analyticsGrid">'+deadlinePlot()+breakdownPanel()+'</div><div class="panel"><div class="panehead"><h2>Site performance</h2></div><div class="scroll"><table><thead><tr><th>Site</th><th>Orders</th><th>On time</th><th>Review tasks</th></tr></thead><tbody>'+a.map(s=>'<tr class="dataRow" tabindex="0" data-do="site:'+s.id+'"><td>'+s.name+'</td><td>'+s.volume+'</td><td>'+s.sla+'%</td><td>'+records.filter(r=>db.reviews[r.id]&&r.site===s.id).length+'</td></tr>').join('')+'</tbody></table></div></div>'
@@ -218,7 +224,17 @@ function ask(value){
  return push('reply','I couldn’t match that to a local command. Ask for a record by ID, an exposure breakdown, a shift handoff, a review task or a CSV export.',[],[['See commands','help']])
 }
 function act(raw){
- const [k,v]=raw.split(':'),group=()=>v?v.split(',').map(find).filter(Boolean):scoped();
+ const [k,v]=raw.split(':');
+ const grouped=['brief','savebrief','csv','results'].includes(k);
+ const selected=grouped&&v?v.split(',').map(find):null;
+ const staleHistory=(k==='log'&&!visibleEntry(db.log[Number(v)]))||
+  (k==='export'&&page==='history'&&!db.log.every(completeEntry));
+ const missingBrief=k==='savebrief'&&(!$('#modal').open||!$('#brieftext')||
+  $('#modal [data-do^="savebrief:"]')?.dataset.do!==raw);
+ if(staleHistory||missingBrief||(k==='help'&&!scoped().length)||(selected&&selected.some(r=>!r))||(['record','explain'].includes(k)&&!find(v))){
+  modal('Evidence unavailable','<p>Refresh the records and try again.</p>');return
+ }
+ const group=()=>selected??scoped();
  if(['agent','inspect','approve','business','station','preset','custom'].includes(k))return agentEvent(k,v);
  if(k==='go')return go(v);
  if(k==='period'){duration=Number(v);render();$('[data-do="period:'+v+'"]').focus({preventScroll:true});return}
@@ -245,7 +261,7 @@ function act(raw){
  if(k==='scope')modal('Site scope','<div class="muted">'+brand+' · Applies to the dashboard and new Copilot requests.</div>'+btn('All sites','site:-1','overview','listrow')+sites.map(facility).join(''));
  if(k==='export'){
  if(page==='agents'){const r=activeRecord();return download('RKV-'+r.id+'.json',JSON.stringify({synthetic:true,record:r,run:db.runs?.[r.id]||null,review:db.reviews[r.id]||null},null,2),'application/json')}
- if(page==='history'){download('RKV-activity.json',JSON.stringify(db.log.filter(e=>site<0||e.ids.every(id=>find(id).site===site)),null,2),'application/json');return}
+ if(page==='history'){download('RKV-activity.json',JSON.stringify(db.log.filter(visibleEntry),null,2),'application/json');return}
  exportRows(page==='queue'?list():page==='jobs'?scoped().filter(r=>db.reviews[r.id]):scoped())
  }
  if(k==='done'||k==='reopen'){const r=find(v);if(db.reviews[v]){db.reviews[v].state=k==='done'?'Reviewed':'Queued';log('Review '+(k==='done'?'completed':'reopened')+' · '+v,[r]);close();render();toast('Review updated · exception stays open')}}
