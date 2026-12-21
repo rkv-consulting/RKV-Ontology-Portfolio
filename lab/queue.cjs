@@ -377,15 +377,20 @@ class ReviewQueue {
     try { record=await this.#desk.lookup(key); } catch { record=null; }
     return this.#verify(actor,key,state,record);
   }
+  #matchesReceipt(row,key,record) {
+    const revision=record?.snapshotVersion;
+    return this.#approved(row) && record?.key===key && deskId(record.id) &&
+      (!revisionBound(row) || (typeof revision==='string' && revision.trim().length>0 &&
+        revision===row.proposal.evidence.snapshotVersion)) &&
+      isDeepStrictEqual(record.payload,row.proposal.payload);
+  }
+
   #verify(actor,key,state,record) {
     return this.#transaction(()=>{
       this.#permission(actor,'verify');
       const current=this.#row(key);
       const receipt=record?.id;
-      const matched=this.#approved(current) && record?.key===key && deskId(receipt) &&
-          (!revisionBound(current) || (typeof record.snapshotVersion==='string' && record.snapshotVersion.trim().length>0 &&
-          record.snapshotVersion===current.proposal.evidence.snapshotVersion)) &&
-          isDeepStrictEqual(record.payload,current.proposal.payload);
+      const matched=this.#matchesReceipt(current,key,record);
       if(state==='VERIFIED') {
         if(current.state!==state) return current.state;
         if(this.#db.prepare('SELECT 1 FROM receipt_disputes WHERE holder=? OR claimant=?').get(key,key))
@@ -438,20 +443,12 @@ class ReviewQueue {
       throw Error('Missing receipt revision. Manual review required.');
     if(typeof this.#desk.withStableReceipt!=='function')
       throw Error('Stable receiver readback required. Manual review required.');
-    return this.#desk.withStableReceipt(()=>this.#recordStableOutcome(actor,key,proof));
-  }
-
-  #recordStableOutcome(actor,key,proof) {
-    // Local synchronous desk only. Commit the integrity finding before refusing the outcome.
-    if(this.#db.prepare('SELECT 1 FROM integrity_holds WHERE key=?').get(key))
-      throw Error('Receiver integrity hold');
-    if(this.#row(key).state==='VERIFIED') {
-      let record;
-      try {record=this.#desk.lookup(key);} catch {record=null;}
-      if(this.#verify(actor,key,'VERIFIED',record)==='INTEGRITY_HOLD')
-        throw Error('Receiver integrity hold');
-    }
-    return this.#commitOutcome(actor,key,proof);
+    return this.#desk.withStableReceipt(()=>{
+      const result=this.#commitOutcome(actor,key,proof);
+      // Commit a newly detected hold before returning the refusal.
+      if(result===null) throw Error('Receiver integrity hold');
+      return result;
+    });
   }
 
   #commitOutcome(actor,key,proof) {
@@ -463,6 +460,16 @@ class ReviewQueue {
       if(this.#db.prepare('SELECT 1 FROM integrity_holds WHERE key=?').get(key))
         throw Error('Receiver integrity hold');
       if(row.state!=='VERIFIED' || !this.#approved(row)) throw Error('Verified ticket required');
+      if(revisionBound(row)) {
+        // An outcome writer may detect loss, never verify a ticket or clear a hold.
+        let record;
+        try {record=this.#desk.lookup(key);} catch {record=null;}
+        if(!this.#matchesReceipt(row,key,record) || record.id!==row.receipt) {
+          this.#db.prepare('INSERT INTO integrity_holds VALUES(?)').run(key);
+          this.#event(actor,'INTEGRITY_HOLD',key,'Receiver evidence missing or changed. No resend.');
+          return null;
+        }
+      }
       const {tenant,customer,orderIds}=row.proposal.payload;
       const {result,reference,occurredAt}=proof||{};
       const expected={tenant,customer,receipt:row.receipt,orderIds,result,reference,occurredAt};

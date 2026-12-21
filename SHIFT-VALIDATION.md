@@ -4,7 +4,7 @@ Base 0f32611f885d8caf70e8b015a00ac4c9aef862a3. Offline only. No live dispatch, a
 
 ## Run in a fresh, disposable copy
 
-Use Node 24.24 or compatible with node:sqlite. Do not use the live team checkout. Run from the root. Each worker creates an exclusive log in its working copy, so use a new isolated copy for each complete rerun.
+Use Node 24 or compatible with node:sqlite. Do not use the live team checkout. Run from the root. Each worker creates an exclusive log in its working copy, so use a new isolated copy for each complete rerun.
 
     node --test tests/commerce.test.cjs tests/dispute.test.cjs tests/exception-shift.test.cjs tests/field.test.cjs tests/lot.test.cjs tests/operator-checks.test.cjs tests/operator-pages.test.cjs tests/property-offline.test.cjs
     node expected-shift.cjs
@@ -16,7 +16,7 @@ Use Node 24.24 or compatible with node:sqlite. Do not use the live team checkout
     wait "$left" && wait "$right"
     node allcases.cjs compare
 
-The four logs use the allcases- prefix. revision identifies the base, generator fingerprints the driver and candidate modules. Retain the tested Git commit separately. Each frozen ID occurs once per pass. All records remain BLOCKED for formal scoring. The queue reference and shift reference were written separately from the candidate by reviewers given a business contract, without its implementation. They check only the simulated rules. A diagnostic failure exits nonzero. An interrupted development case has no completion credit.
+The four logs use the allcases- prefix. Full runs require a clean Git checkout. The comparison rejects mixed revisions, mismatched generators, missing or duplicated IDs, and changed repeat results. These are development diagnostics, and every row retains BLOCKED for formal scoring. Use a new checkout for each pair of runs. See [the 250-order pilot](rehearsal/README.md) for database recovery and its independent check.
 
 ## What was observed
 

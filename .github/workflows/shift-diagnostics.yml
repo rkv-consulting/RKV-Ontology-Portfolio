@@ -1,0 +1,49 @@
+name: Frozen shift diagnostics
+on:
+  push:
+    branches: [codex/rkv-shift-validation-0f32611]
+    paths:
+      - 'allcases.cjs'
+      - 'team/trials.cjs'
+      - 'lab/**'
+      - 'handoff.cjs'
+      - 'expected-shift.cjs'
+      - 'reference.cjs'
+      - '.github/workflows/shift-diagnostics.yml'
+permissions:
+  contents: read
+jobs:
+  repeat:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Run all 240 diagnostic IDs twice on the pushed commit
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          for pass in one two; do
+            node allcases.cjs "$pass" 0 & left=$!
+            node allcases.cjs "$pass" 1 & right=$!
+            status=0
+            wait "$left" || status=1
+            wait "$right" || status=1
+            if ((status)); then exit 1; fi
+          done
+          node allcases.cjs compare
+          git diff --exit-code HEAD
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: shift-diagnostics-${{ github.sha }}
+          path: |
+            allcases-*.jsonl
+            allcases-summary.json
+          if-no-files-found: error
+          retention-days: 14

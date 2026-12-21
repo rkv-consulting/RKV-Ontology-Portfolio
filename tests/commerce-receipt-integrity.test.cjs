@@ -27,7 +27,7 @@ const version=assessment.revision;
 const view={context:{tenant:'demo',incident:PILOT,owner:'commerce-case-analyst',version:'review-v2',
     pin:{captured_at:new Date(AT).toISOString()}},version,fingerprint:version,
   forecast:{cases:assessment.reviews.map(c=>({...c,eligible:true,cutoff:assessment.validUntil}))}};
-const roles={planner:['propose'],manager:['approve'],dispatcher:['dispatch'],verifier:['verify'],operator:['outcome','verify']};
+const roles={planner:['propose'],manager:['approve'],dispatcher:['dispatch'],verifier:['verify'],operator:['outcome']};
 const actionKey=['demo',PILOT,'internal_review','C117'].join('/');
 const proofFor=receipt=>({tenant:'demo',customer:'C117',receipt,orderIds:['S0R0'],result:'completed',
   reference:'LOCAL-OUTCOME-S0R0',occurredAt:new Date(AT).toISOString()});
@@ -309,6 +309,7 @@ for (const post of [false, true]) {
     if(post)assert.equal(e.queue.reconcile('verifier',actionKey),'VERIFIED');
     e.close(); assert.equal(directDelete(e.receiverFile),1);
     e=openEnv(sub,meter);
+    assert.throws(()=>e.queue.reconcile('operator',actionKey),/Permission denied/);
     const state=e.queue.reconcile('verifier',actionKey);
     assert.equal(state,post?'INTEGRITY_HOLD':'UNKNOWN');
     assert.equal(actionRow(e.queueFile).receipt,post?'SD-1':null);

@@ -2,9 +2,18 @@
 globalThis.fetch=()=>{throw Error('offline')};
 const fs=require('node:fs'),path=require('node:path'),assert=require('node:assert/strict'),crypto=require('node:crypto'),{spawnSync}=require('node:child_process');
 const {trials,coverage}=require('./team/trials.cjs'),{buildPagedQueues}=require('./lab/work-queues.cjs'),{ReviewQueue}=require('./lab/queue.cjs'),{ConditionalDesk}=require('./lab/destination.cjs');
-const revision='0f32611f885d8caf70e8b015a00ac4c9aef862a3';
+// An exported directory can run smoke checks but cannot claim a Git revision.
+function candidateRevision() {
+ if(!fs.existsSync(path.join(__dirname,'.git')))return null;
+ const git=(...args)=>spawnSync('git',args,{cwd:__dirname,encoding:'utf8'});
+ const head=git('rev-parse','--verify','HEAD');
+ if(head.status!==0 || git('diff','--quiet','HEAD','--').status!==0)return null;
+ assert.match(head.stdout.trim(),/^[0-9a-f]{40}$/);
+ return head.stdout.trim();
+}
+const revision=candidateRevision();
 const hash=x=>crypto.createHash('sha256').update(JSON.stringify(x)).digest('hex');
-const fingerprintFiles=['lab/exception-shift.cjs','expected-shift.cjs','reference.cjs','handoff.cjs','lab/shift-capacity.cjs','lab/order-ownership.cjs','lab/lot-reservations.cjs','lab/urgent-review.cjs','lab/property-handoff.cjs'];
+const fingerprintFiles=['team/trials.cjs','lab/queue.cjs','lab/destination.cjs','lab/work-queues.cjs','lab/exception-shift.cjs','expected-shift.cjs','reference.cjs','handoff.cjs','lab/shift-capacity.cjs','lab/order-ownership.cjs','lab/lot-reservations.cjs','lab/urgent-review.cjs','lab/property-handoff.cjs'];
 const generator=hash([fs.readFileSync(__filename,'utf8'),...fingerprintFiles.map(p=>fs.readFileSync(path.join(__dirname,p),'utf8'))]);
 const tenant='demo-rkv', shiftClock=Date.parse('2026-01-05T09:00:00Z');
 const names={'commerce':['commerce','commerce-case-analyst'],'field-service':['fieldService','field-dispatcher'],'property':['property','property-coordinator'],'manufacturing':['manufacturing','quality-planner']};
@@ -68,7 +77,7 @@ function open(dir,meta,mode){
    version,fingerprint:observed,forecast:{cases:[{eligible:true,customer,orderIds:[focus],exposureCents:0,cutoff:shiftClock+600000}]}});
  const roles={planner:'propose',supervisor:'approve',dispatcher:'dispatch',checker:'verify',closer:'outcome'};
  const options={read:view,clock:()=>now,allow:(a,r,ten)=>ten==='demo'&&roles[a]===r,isCurrent:v=>version===v,
- desk:{lookup:k=>desk.lookup(k),create:(k,p,v)=>{
+ desk:{lookup:k=>desk.lookup(k),withStableReceipt:decide=>desk.withStableReceipt(decide),create:(k,p,v)=>{
   fs.appendFileSync(path.join(dir,'attempts'),k+'\n');
   const ack=desk.create(k,p,v);if(mode==='interrupt')process.exit(73);return ack
  }}};
@@ -126,13 +135,30 @@ async function main(){
   const job=open(part,meta,'interrupt');await job.stage();throw Error('No interruption')
  }
  assert.equal(new Set(trials.map(t=>t.id)).size,240);
+ if(mode!=='smoke')assert.ok(revision,'Full runs require a clean Git checkout');
  if(mode==='compare'){
   const collect=run=>[0,1].flatMap(p=>fs.readFileSync(path.join(__dirname,'allcases-'+run+p+'.jsonl'),'utf8').trim().split('\n').map(line=>JSON.parse(line)));
   const a=collect('one'),b=collect('two');
-  for(const rows of [a,b]){assert.equal(rows.length,240);assert.deepEqual(new Set(rows.map(t=>t.id)),new Set(trials.map(t=>t.id)))}
+  for(const rows of [a,b]){
+   assert.equal(rows.length,240);
+   assert.deepEqual(new Set(rows.map(t=>t.id)),new Set(trials.map(t=>t.id)));
+   for(const row of rows){
+    assert.equal(row.revision,revision,'mixed Git revisions');
+    assert.equal(row.status,'BLOCKED','rehearsals cannot award acceptance');
+    assert.equal(row.generator,generator,'mixed simulation code');
+    assert.equal(row.expected,row.observed,'queue mismatch');
+    assert.equal(row.shiftExpected,row.shift?.observed,'exception ledger mismatch');
+   }
+  }
   const results=a.filter((r,i)=>r.diagnostic==='PASS'&&b[i].diagnostic==='PASS'&&r.id===b[i].id&&r.generator===generator&&b[i].generator===generator&&JSON.stringify(r.shift)===JSON.stringify(b[i].shift)&&r.handoff===b[i].handoff&&r.input===b[i].input&&r.observed===b[i].observed&&JSON.stringify(r.review)===JSON.stringify(b[i].review));
   const summary={revision,generator,totals:Object.fromEntries(['exceptions','receipts','holds','stale'].map(k=>[k,results.reduce((s,r)=>s+r.shift[k],0)])),registered:a.length,repeatMatched:results.length,recordsPerRun:results.reduce((n,r)=>n+r.records,0),crashReadbacks:results.filter(r=>r.review.interrupted).length,staleHeld:results.filter(r=>r.review.state==='BLOCKED_STALE').length,recoveredBackups:results.filter(r=>r.review.restored).length,formalCoverage:coverage(a,revision).completed,formalBlock:'all queue exceptions checked; domain-specific fixture sampled; human sign-off and full acceptance pending'};
-  console.log(JSON.stringify(summary));fs.writeFileSync(path.join(__dirname,'allcases-summary.json'),JSON.stringify(summary,null,2));assert.equal(results.length,240);return;
+  assert.equal(summary.repeatMatched,240);
+  assert.equal(summary.formalCoverage,0);
+  assert.equal(summary.recordsPerRun,8820000);
+  assert.deepEqual([summary.crashReadbacks,summary.staleHeld,summary.recoveredBackups],[48,48,192]);
+  console.log(JSON.stringify(summary));
+  fs.writeFileSync(path.join(__dirname,'allcases-summary.json'),JSON.stringify(summary,null,2),{flag:'wx'});
+  return;
  }
  assert(['one','two','smoke'].includes(mode));assert(['0','1'].includes(part));
  const out=path.join(__dirname,'allcases-'+mode+part+'.jsonl');
