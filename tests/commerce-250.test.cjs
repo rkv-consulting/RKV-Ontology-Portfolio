@@ -11,10 +11,10 @@ test('250 commerce orders survive acknowledgment loss and the dated ownership co
   const versions=new Set();
   for (const name of ['current','later']) {
     const result=pilot[name];
-    const pair=makePair(name,result,Date.now());
+    const pair=makePair(name,result,Math.max(result.clock.orders,result.clock.accounts));
     versions.add(versionFor(pair));
     assert.match(exportPair(pair),/INSERT INTO rkv.commitment/);
-    assert.equal(result.exit,73);
+    assert.equal(result.exit,73); // injected exit after the last internal create, before acknowledgment
     assert.equal(new Set(result.attempts).size,21);
     assert.equal(result.attempts.length,21);
     const trace=result.trace;
@@ -53,4 +53,28 @@ test('pilot rejects inconsistent source membership, quantities and ledger classi
     mutate(f,r);
     assert.throws(()=>check(f,r),assert.AssertionError);
   }
+});
+
+test('publication after claim prevents receiver creation and retry',async t=>{
+  const fs=require('node:fs');
+  const dir=fs.mkdtempSync(require('node:path').join(require('node:os').tmpdir(),'pilot-fence-'));
+  t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  await require('../rehearsal/commerce/reconcile.cjs').checkReceiverFence(dir);
+});
+
+test('effective dates and partial multi-line coverage are checked independently of fixture counts',()=>{
+  const bindings=structuredClone(require('../rehearsal/input-later-v1/bindings.json'));
+  const {registry}=require('../lab/ownership.cjs');
+  const [first,last]=bindings.filter(b=>b.id==='S0R0').sort((a,b)=>a.from-b.from);
+  assert.equal(first.to,last.from);
+  assert.equal(registry(bindings)(last.from).links.get('S0R0'),last.customer);
+  first.to++;
+  assert.equal(bindings.length,251);
+  assert.throws(()=>registry(bindings),/Ambiguous owner history/);
+  const {buildPagedQueues}=require('../lab/work-queues.cjs');
+  const lines=[['A',5,3,0],['B',9,6,2],['C',4,4,0],['D',3,1,2]].map(([lineId,qty,coveredQty,reversedQty])=>({lineId,qty,coveredQty,reversedQty}));
+  const orders=[{id:'S0R0',tenant:'demo-rkv',lines}];
+  const q=buildPagedQueues([{scope:'demo',tenant:'demo-rkv',commerce:{orders}}]).queues.commerce;
+  assert.deepEqual(q.items.map(r=>[r.lineId,r.reason,r.uncoveredQty]),[
+   ['A','UNCOVERED',2],['B','REVERSED_UNCOVERED',5],['C','COVERED',undefined],['D','REVERSAL_EXCEEDS_COVERAGE',undefined]]);
 });

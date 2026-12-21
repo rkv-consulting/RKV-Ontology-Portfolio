@@ -39,7 +39,7 @@ function index(rows,key,n) {
   assert.equal(rows.length,n);assert.equal(m.size,n);
   return m;
 }
-// Published operator brief lines 34 and 151. Four percent must exceed $12.
+// docs/OPERATOR-TRIALS.md lines 34 and 151. Four percent must exceed $12.
 const policy=(ticket,cents)=>ticket?'OPEN_TICKET':4n*BigInt(cents)>120000n?'REVIEW':'INSUFFICIENT_BENEFIT';
 assert.deepEqual([policy(false,30000),policy(false,30001),policy(true,30001)],
   ['INSUFFICIENT_BENEFIT','REVIEW','OPEN_TICKET']);
@@ -99,7 +99,7 @@ const current=prepare(first,ledger.currentSource,'PilotCurrent');
 const refreshed=prepare(later,ledger.laterSource,'PilotRefresh');
 const blocked={f:stale,version:null};
 const roles={planner:'propose',supervisor:'approve',dispatcher:'dispatch',checker:'verify'};
-function session(dir,stage,{file='queue',lookup,exit=false}={}) {
+function session(dir,stage,{file='queue',lookup,exit=false,beforeCreate}={}) {
   const desk=new ConditionalDesk(path.join(dir,'desk.db'),()=>stage.version);
   const q=new ReviewQueue(path.join(dir,file+'.db'),{
     read:()=>{if(!stage.view)throw new OwnershipConflict('OWNER_MISMATCH');return stage.view;},
@@ -107,6 +107,7 @@ function session(dir,stage,{file='queue',lookup,exit=false}={}) {
     allow:(actor,role,tenant)=>tenant==='demo' && roles[actor]===role,
     desk:{lookup:key=>lookup?lookup(desk,key):desk.lookup(key),create(key,payload,v){
       fs.appendFileSync(path.join(dir,'attempts'),key+'\n',{flush:true});
+      beforeCreate?.();
       const receipt=desk.create(key,payload,v);
       if(exit && desk.count()===21) process.exit(73);
       return receipt;
@@ -294,7 +295,20 @@ async function runPilot() {
   return result;
 }
 
-module.exports={runPilot,prepare};
+async function checkReceiverFence(dir) {
+  const s=session(dir,current,{beforeCreate:()=>s.switchTo(refreshed)});
+  try {
+    const [a]=await s.q.proposeBatch('planner',['C117']);
+    assert.equal(s.q.review('supervisor',a.key,a.proposal.token,true),'QUEUED');
+    assert.equal(await s.q.dispatch('dispatcher',a.key),'UNKNOWN');
+    assert.equal(await s.q.dispatch('dispatcher',a.key),'UNKNOWN');
+    assert.deepEqual(attempts(dir),[a.key]);
+    assert.equal(s.desk.count(),0);
+    assert.equal(s.q.snapshot().actions[0].receipt,null);
+  } finally {s.close();}
+}
+
+module.exports={runPilot,prepare,checkReceiverFence};
 if(require.main===module) runPilot().then(result=>{
   if(result) console.log(JSON.stringify(result));
 }).catch(error=>{console.error(error);process.exitCode=1;});

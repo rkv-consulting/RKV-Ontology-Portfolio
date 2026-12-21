@@ -106,6 +106,9 @@ async function loadCommerce(sql) {
         assert.ok(item && byId.delete(row.id));
         assert.deepEqual([row.customer,row.cents,row.ticket,row.line,row.receipt],
           [item.effectiveOwner,item.cents,item.ticket,item.line,item.receipt?name+'-'+item.receipt:null]);
+        assert.deepEqual([row.proposer,row.reviewer,row.sender,row.verifier],item.receipt
+          ? ['pilot_planner','pilot_reviewer','pilot_sender','pilot_checker']
+          : [null,null,null,null]);
         assert.deepEqual(row.readback,row.evidence);
         if(row.action) assert.equal(row.digest,hash([version,{payload:pilot[name].committed.find(
           r=>name+'-'+r.id===row.receipt).payload,snapshotVersion:pilot[name].version}]));
