@@ -54,6 +54,11 @@ function batch(values) {
   return [...values];
 }
 
+// Commerce uses a revision-bound receipt contract. Other desk protocols
+// retain their original wire format and independent dispute handling.
+function revisionBound(row) {
+  return row.proposal.payload.owner==='commerce-case-analyst';
+}
 class ReviewQueue {
   #db; #desk; #read; #allow; #clock; #isCurrent;
   constructor(filename,{desk,read,allow,clock=Date.now,isCurrent,restoreActor}) {
@@ -98,6 +103,7 @@ class ReviewQueue {
         WHERE receipt IS NOT NULL;
       CREATE INDEX IF NOT EXISTS actions_invalid_receipt ON actions(key)
         WHERE ${invalidReceipt};
+      CREATE TABLE IF NOT EXISTS integrity_holds(key TEXT PRIMARY KEY REFERENCES actions(key)) STRICT;
       CREATE TABLE IF NOT EXISTS receipt_disputes(
         holder TEXT NOT NULL REFERENCES actions(key),
         claimant TEXT NOT NULL REFERENCES actions(key),
@@ -352,7 +358,8 @@ class ReviewQueue {
   reconcile(actor,key) {
     this.#permission(actor,'verify');
     const {state}=this.#row(key);
-    if(!['DISPATCHING','UNKNOWN'].includes(state)) return state;
+    if(state==='VERIFIED' && !revisionBound(this.#row(key))) return state;
+    if(!['DISPATCHING','UNKNOWN','VERIFIED'].includes(state)) return state;
     let record;
     try { record=this.#desk.lookup(key); } catch { record=null; }
     if(typeof record?.then==='function') {
@@ -364,7 +371,8 @@ class ReviewQueue {
   async reconcileAsync(actor,key) {
     this.#permission(actor,'verify');
     const {state}=this.#row(key);
-    if(!['DISPATCHING','UNKNOWN'].includes(state)) return state;
+    if(state==='VERIFIED' && !revisionBound(this.#row(key))) return state;
+    if(!['DISPATCHING','UNKNOWN','VERIFIED'].includes(state)) return state;
     let record;
     try { record=await this.#desk.lookup(key); } catch { record=null; }
     return this.#verify(actor,key,state,record);
@@ -375,7 +383,20 @@ class ReviewQueue {
       const current=this.#row(key);
       const receipt=record?.id;
       const matched=this.#approved(current) && record?.key===key && deskId(receipt) &&
+          (!revisionBound(current) || (typeof record.snapshotVersion==='string' && record.snapshotVersion.trim().length>0 &&
+          record.snapshotVersion===current.proposal.evidence.snapshotVersion)) &&
           isDeepStrictEqual(record.payload,current.proposal.payload);
+      if(state==='VERIFIED') {
+        if(current.state!==state) return current.state;
+        if(this.#db.prepare('SELECT 1 FROM receipt_disputes WHERE holder=? OR claimant=?').get(key,key))
+          return 'DISPUTED';
+        const exact=matched && receipt===current.receipt;
+        const changed=this.#db.prepare(exact?'DELETE FROM integrity_holds WHERE key=?':
+          'INSERT OR IGNORE INTO integrity_holds VALUES(?)').run(key).changes;
+        if(changed) this.#event(actor,exact?'INTEGRITY_RESTORED':'INTEGRITY_HOLD',key,
+          exact?'Exact receiver evidence restored.':'Receiver evidence missing or changed. No resend.');
+        return exact?'VERIFIED':'INTEGRITY_HOLD';
+      }
       if(matched) {
         // The lookup and reservation share the same BEGIN IMMEDIATE transaction.
         const holder=this.#db.prepare('SELECT key FROM actions WHERE receipt=? AND key<>?').get(receipt,key);
@@ -408,11 +429,39 @@ class ReviewQueue {
   // proof = {tenant,customer,receipt,orderIds,result:'completed'|'cancelled',
   //          reference:<unique source event ID>,occurredAt:<UTC ISO time>}
   recordOutcome(actor,key,proof) {
+    this.#permission(actor,'outcome');
+    const row=this.#row(key);
+    if(!revisionBound(row)) return this.#commitOutcome(actor,key,proof);
+    if(row.state!=='VERIFIED') throw Error('Verified ticket required');
+    const version=row.proposal.evidence.snapshotVersion;
+    if(typeof version!=='string' || !version.trim())
+      throw Error('Missing receipt revision. Manual review required.');
+    if(typeof this.#desk.withStableReceipt!=='function')
+      throw Error('Stable receiver readback required. Manual review required.');
+    return this.#desk.withStableReceipt(()=>this.#recordStableOutcome(actor,key,proof));
+  }
+
+  #recordStableOutcome(actor,key,proof) {
+    // Local synchronous desk only. Commit the integrity finding before refusing the outcome.
+    if(this.#db.prepare('SELECT 1 FROM integrity_holds WHERE key=?').get(key))
+      throw Error('Receiver integrity hold');
+    if(this.#row(key).state==='VERIFIED') {
+      let record;
+      try {record=this.#desk.lookup(key);} catch {record=null;}
+      if(this.#verify(actor,key,'VERIFIED',record)==='INTEGRITY_HOLD')
+        throw Error('Receiver integrity hold');
+    }
+    return this.#commitOutcome(actor,key,proof);
+  }
+
+  #commitOutcome(actor,key,proof) {
     return this.#transaction(()=>{
       this.#permission(actor,'outcome');
       const row=this.#row(key);
       if(this.#db.prepare('SELECT 1 FROM receipt_disputes WHERE holder=? OR claimant=? LIMIT 1').get(key,key))
         throw Error('Verified ticket required. Receipt disputed. Manual review required.');
+      if(this.#db.prepare('SELECT 1 FROM integrity_holds WHERE key=?').get(key))
+        throw Error('Receiver integrity hold');
       if(row.state!=='VERIFIED' || !this.#approved(row)) throw Error('Verified ticket required');
       const {tenant,customer,orderIds}=row.proposal.payload;
       const {result,reference,occurredAt}=proof||{};
@@ -449,17 +498,20 @@ class ReviewQueue {
       this.#permission(actor,'verify');
       const held=new Set(this.#db.prepare('SELECT holder AS key FROM receipt_disputes UNION SELECT claimant FROM receipt_disputes')
         .all().map(r=>r.key));
+      const missing=new Set(this.#db.prepare('SELECT key FROM integrity_holds').all().map(r=>r.key));
       const items=[];
       for(const r of this.#db.prepare('SELECT key,proposal,state,proposer,manager FROM actions ORDER BY rowid').iterate()) {
-        const state=held.has(r.key) ? 'DISPUTED' : r.state;
-        if(!['DISPATCHING','UNKNOWN','DISPUTED'].includes(state)) continue;
+        const state=held.has(r.key) ? 'DISPUTED' : missing.has(r.key) ? 'INTEGRITY_HOLD' : r.state;
+        if(!['DISPATCHING','UNKNOWN','DISPUTED','INTEGRITY_HOLD'].includes(state)) continue;
         let proposal=null;
         try { proposal=JSON.parse(r.proposal); } catch {}
         const p=proposal?.payload;
         // Tenant boundary: the permission is granted for 'demo' only.
         if(p?.tenant!=='demo' || !r.key.startsWith('demo/')) continue;
         const approved=proposal!==null && this.#approved({...r,proposal});
-        const guidance=state==='DISPUTED'
+        const guidance=state==='INTEGRITY_HOLD'
+          ? 'Receipt missing or changed. Do not resend or record an outcome. A verifier must recheck the original ticket ID, action, revision, owner and order details. Never guess a missing revision.'
+          : state==='DISPUTED'
           ? 'Receipt claimed by more than one action. Do not resend. Manual review required. Look up '+r.key+' at the desk and compare the claimed ticket before any credit.'
           : 'Outcome unconfirmed. Do not resend. Manual review required. Look up '+r.key+' at the desk before any further action.';
         items.push(approved
@@ -478,15 +530,17 @@ class ReviewQueue {
       // Preserve the original readback and evidence. A fresh lookup cannot lift an operator hold.
       const disputes=this.#db.prepare('SELECT * FROM receipt_disputes ORDER BY rowid').all().map(r=>({...r}));
       const held=new Set(disputes.flatMap(d=>[d.holder,d.claimant]));
+      const missing=new Set(this.#db.prepare('SELECT key FROM integrity_holds').all().map(r=>r.key));
       const actions=this.#db.prepare('SELECT * FROM actions ORDER BY rowid').all().map(r=>{
         const {payload}=JSON.parse(r.proposal);
         const action={key:r.key,customer:payload.customer,owner:payload.owner,state:r.state,receipt:r.receipt};
+        if(missing.has(r.key) && !held.has(r.key)) return {...action,state:'INTEGRITY_HOLD',readbackState:r.state};
         return held.has(r.key) ? {...action,state:'DISPUTED',readbackState:r.state} : action;
       });
       const events=this.#db.prepare('SELECT * FROM events ORDER BY seq').all().map(r=>({...r}));
       const outcomes=[],disputedOutcomes=[];
       for(const r of this.#db.prepare('SELECT * FROM outcomes ORDER BY rowid').iterate()) {
-        const target=held.has(r.key) ? disputedOutcomes : outcomes;
+        const target=held.has(r.key) || missing.has(r.key) ? disputedOutcomes : outcomes;
         target.push({key:r.key,actor:r.actor,...JSON.parse(r.proof)});
       }
       return {actions,events,outcomes,disputes,disputedOutcomes};

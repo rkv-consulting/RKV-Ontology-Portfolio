@@ -19,27 +19,35 @@ class SandboxDesk {
     try {
       this.#db.exec(`
         PRAGMA trusted_schema=OFF;
+        BEGIN IMMEDIATE;
         CREATE TABLE IF NOT EXISTS sandbox_tickets (
           id INTEGER PRIMARY KEY,
           action_key TEXT NOT NULL UNIQUE,
+          snapshot_version TEXT,
           body TEXT NOT NULL CHECK (
             json_valid(body) AND json_extract(body, '$.tenant') IS 'demo'
             AND json_extract(body, '$.kind') IS 'internal_review'
           )
         ) STRICT;
       `);
+      // Old tickets have no proven revision. Preserve the original row and never backfill.
+      const columns=this.#db.prepare('PRAGMA table_info(sandbox_tickets)').all();
+      if(!columns.some(c=>c.name==='snapshot_version'))
+        this.#db.exec('ALTER TABLE sandbox_tickets ADD COLUMN snapshot_version TEXT');
       this.#insert = this.#db.prepare(`
-        INSERT INTO sandbox_tickets(action_key, body) VALUES (?, ?)
+        INSERT INTO sandbox_tickets(action_key, body, snapshot_version) VALUES (?, ?, ?)
         ON CONFLICT(action_key) DO NOTHING
       `);
-      this.#select = this.#db.prepare('SELECT id, body FROM sandbox_tickets WHERE action_key = ?');
+      this.#select = this.#db.prepare('SELECT id, body, snapshot_version FROM sandbox_tickets WHERE action_key = ?');
+      this.#db.exec('COMMIT');
     } catch (error) {
+      if(this.#db.isTransaction) this.#db.exec('ROLLBACK');
       this.#db.close();
       throw error;
     }
   }
 
-  create(key, payload) {
+  create(key, payload, snapshotVersion=null) {
     validateKey(key);
     if (payload?.tenant !== 'demo') throw Error('Wrong tenant for sandbox desk');
     if (payload.kind !== 'internal_review') throw Error('Invalid ticket kind');
@@ -49,9 +57,9 @@ class SandboxDesk {
 
     // The unique key arbitrates simultaneous inserts across workers. A retry
     // can read the original ticket but cannot change its terms.
-    this.#insert.run(key, body);
+    this.#insert.run(key, body, snapshotVersion);
     const ticket = this.lookup(key);
-    if (!ticket || !isDeepStrictEqual(ticket.payload, payload))
+    if (!ticket || (ticket.snapshotVersion??null)!==snapshotVersion || !isDeepStrictEqual(ticket.payload, payload))
       throw Error('Ticket conflict: different payload for the same key');
     return ticket;
   }
@@ -59,7 +67,20 @@ class SandboxDesk {
   lookup(key) {
     validateKey(key);
     const row = this.#select.get(key);
-    return row ? {id: 'SD-' + row.id, key, payload: JSON.parse(row.body)} : null;
+    return row ? {id: 'SD-' + row.id, key, ...(row.snapshot_version===null?{}:{snapshotVersion:row.snapshot_version}), payload: JSON.parse(row.body)} : null;
+  }
+
+  // The queue writes to its own database. Keep the receiver unchanged until
+  // the local synchronous decision commits, including on a missing receipt.
+  withStableReceipt(decide) {
+    this.#db.exec('BEGIN IMMEDIATE');
+    try {
+      const value=decide();
+      if(typeof value?.then==='function') throw Error('Synchronous receiver required');
+      return value;
+    } finally {
+      this.#db.exec('ROLLBACK'); // release the read fence, never write to this desk here
+    }
   }
 
   count() {
@@ -109,7 +130,7 @@ class ConditionalDesk extends SandboxDesk {
       throw new ReceiverRefusal('Assignment changed');
     if(key!==['demo',payload.incident,'internal_review',payload.customer].join('/'))
       throw new ReceiverRefusal('Wrong operation');
-    return super.create(key,payload);
+    return super.create(key,payload,payload.owner==='commerce-case-analyst'?version:null);
   }
   submit(items) {
     return prepareBatch(items).map(({key,payload,version})=>{
