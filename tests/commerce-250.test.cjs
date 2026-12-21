@@ -35,3 +35,22 @@ test('250 commerce orders survive acknowledgment loss and the dated ownership co
   }
   assert.equal(versions.size,2);
 });
+
+test('pilot rejects inconsistent source membership, quantities and ledger classifications',()=>{
+  const {prepare}=require('../rehearsal/commerce/reconcile.cjs');
+  const input=Object.fromEntries(['orders','accounts','bindings','manifest','lines','details']
+    .map(k=>[k,require('../rehearsal/input-v1/'+k+'.json')]));
+  const reference=require('../rehearsal/ledger.json').currentSource;
+  const check=(f,r)=>prepare({...f,...f.details,pins:require('../rehearsal/input-v1/hashes.json')},r,'PilotCurrent');
+  check(input,reference);
+  for(const mutate of [
+    f=>f.manifest.commitments.pop(), f=>f.manifest.accounts.push('C100'),
+    f=>f.bindings.push({...f.bindings[0],from:1,to:2}),
+    f=>{f.lines[0].lines[0].reversedQty=-1;},
+    ...[3,4,5,7].map(i=>(f,r)=>{r.customerAggregates[0][i]=null;})
+  ]) {
+    const f=structuredClone(input),r=structuredClone(reference);
+    mutate(f,r);
+    assert.throws(()=>check(f,r),assert.AssertionError);
+  }
+});

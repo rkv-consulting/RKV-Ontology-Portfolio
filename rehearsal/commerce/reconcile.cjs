@@ -44,6 +44,11 @@ const policy=(ticket,cents)=>ticket?'OPEN_TICKET':4n*BigInt(cents)>120000n?'REVI
 assert.deepEqual([policy(false,30000),policy(false,30001),policy(true,30001)],
   ['INSUFFICIENT_BENEFIT','REVIEW','OPEN_TICKET']);
 function prepare(f,reference,incident) {
+  assert.equal(f.bindings.length,incident==='PilotCurrent'?250:251);
+  assert.equal(f.manifest.tenant,'demo');
+  for(const [listed,actual] of [[f.manifest.commitments,f.orders.map(o=>o.id)],
+                                 [f.manifest.accounts,f.accounts.map(a=>a.customer)]])
+    assert.deepEqual([...listed].sort(),actual.sort());
   const links=registry(f.bindings)(f.at).links;
   const accounts=index(f.accounts,'customer',25), lines=index(f.lines,'id',250);
   index(f.orders,'id',250);
@@ -57,15 +62,20 @@ function prepare(f,reference,incident) {
     const list=lines.get(o.id).lines;
     assert.equal(list.length,1);
     const [l]=list, units=l.qty-l.coveredQty+l.reversedQty;
+    assert([o.amount,l.qty,l.coveredQty,l.reversedQty].every(n=>Number.isSafeInteger(n)&&n>=0));
+    // These pilot exports represent fully covered lines followed by reversals.
+    assert(l.qty>0 && l.coveredQty===l.qty && l.reversedQty<=l.coveredQty);
     assert.deepEqual(items.get(o.id),{orderId:o.id,lineId:l.lineId,...(units?
       {decision:'ACTION',reason:'REVERSED_UNCOVERED',uncoveredQty:units}:{decision:'CLEAR',reason:'COVERED'})});
     return [o.id,o.customer,links.get(o.id),accounts.get(o.customer).ticket,o.amount,l.qty,l.coveredQty,units];
   });
   assert.deepEqual(rows,reference.rows);
-  const expected=reference.customerAggregates.map(([customer,n,cents,,,,ticket])=>{
+  const expected=reference.customerAggregates.map(([customer,n,cents,qty,covered,reversed,ticket,handling])=>{
     const members=rows.filter(r=>r[2]===customer);
     assert.equal(members.length,n);
     assert.equal(members.reduce((sum,r)=>sum+r[4],0),cents);
+    assert.deepEqual([5,6,7].map(i=>members.reduce((sum,r)=>sum+r[i],0)),[qty,covered,reversed]);
+    assert.equal(handling,ticket?'HOLD_OPEN_TICKET':'REVIEW_OR_BREAK_EVEN_UNRESOLVED');
     assert(members.every(r=>r[3]===ticket));
     return {customer,exposureCents:cents,orderIds:members.map(r=>r[0]).sort(),decision:policy(ticket,cents)};
   });
@@ -284,7 +294,7 @@ async function runPilot() {
   return result;
 }
 
-module.exports={runPilot};
+module.exports={runPilot,prepare};
 if(require.main===module) runPilot().then(result=>{
   if(result) console.log(JSON.stringify(result));
 }).catch(error=>{console.error(error);process.exitCode=1;});

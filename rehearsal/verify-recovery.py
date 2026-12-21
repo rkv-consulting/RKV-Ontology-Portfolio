@@ -1,4 +1,5 @@
 """Independently recompute the synthetic recovery expectations from source exports."""
+import hashlib
 import json
 import sys
 from collections import defaultdict
@@ -41,6 +42,7 @@ def verify_snapshot(name, facts):
         groups[order['customer']].append(key)
     check(groups.keys() == accounts.keys(), 'customer coverage')
 
+    revisions = set()
     receipts = {}
     linked, held = [], 0
     for customer, ids in groups.items():
@@ -62,10 +64,16 @@ def verify_snapshot(name, facts):
                 check([row[k] for k in ('proposer','reviewer','sender','verifier')] ==
                       ['pilot_planner','pilot_reviewer','pilot_sender','pilot_checker'], f'{key} separation')
                 check(row['evidence'] == row['readback'] and row['digest'], f'{key} readback')
-                check(row['readback']['payload'] == dict(
-                    customer=customer, orderIds=sorted(ids), exposureCents=cents, tenant='demo',
-                    owner='commerce-case-analyst', kind='internal_review',
-                    incident='PilotCurrent' if name == 'current' else 'PilotRefresh'), f'{key} payload')
+                version = row['readback']['snapshotVersion']
+                revisions.add(version)
+                payload = dict(tenant='demo', incident='PilotCurrent' if name == 'current' else 'PilotRefresh',
+                               customer=customer, kind='internal_review', owner='commerce-case-analyst',
+                               orderIds=sorted(ids), exposureCents=cents)
+                expected = dict(payload=payload, snapshotVersion=version)
+                check(row['readback'] == expected, f'{key} payload')
+                # Match the original sender field order before PostgreSQL JSONB reordered keys.
+                encoded = json.dumps([facts['version'], expected], separators=(',', ':')).encode()
+                check(row['digest'] == hashlib.sha256(encoded).hexdigest(), f'{key} digest')
             else:
                 check(all(row[k] is None for k in ('action','receipt','readback','evidence','digest',
                       'proposer','reviewer','sender','verifier')), f'{key} held operation')
@@ -74,8 +82,10 @@ def verify_snapshot(name, facts):
                     linked.append(row['receipt'])
                 else:
                     held += 1
+    check(len(revisions) == 1, 'inconsistent receipt revisions')
     check(sum(r['cents'] for r in actual.values()) == 7535375, 'exposure total')
     check((len(receipts), len(linked), len(set(linked)), held) == (21, 40, 18, 9), 'reversal partition')
+    return next(iter(revisions))
 
 
 def verify(report):
@@ -85,11 +95,28 @@ def verify(report):
     for stage, snapshots in stages.items():
         check(set(snapshots) == {'current','later'}, stage)
         check(snapshots['current']['version'] != snapshots['later']['version'], 'revision collision')
-        for name, facts in snapshots.items():
-            verify_snapshot(name, facts)
+        revisions = {verify_snapshot(name, facts) for name, facts in snapshots.items()}
+        check(len(revisions) == 2, 'reused receipt revision')
         check(snapshots == stages['baseline'], f'{stage} differs from baseline')
 
 
 if __name__ == '__main__':
-    verify(json.loads(Path(sys.argv[1]).read_text()))
+    report = json.loads(Path(sys.argv[1]).read_text())
+    verify(report)
+    # Corrupt every stage identically so baseline equality alone cannot catch it.
+    from copy import deepcopy
+    for field, value, held, reason in [('digest', '0'*64, False, 'digest'),
+                                       ('receipt', 'unexpected', True, 'held operation'),
+                                       ('reviewer', 'pilot_sender', False, 'separation')]:
+        broken = deepcopy(report)
+        for snapshots in broken['commerce'].values():
+            row = next(r for r in snapshots['later']['rows'] if r['ticket'] is held)
+            row[field] = value
+        try:
+            verify(broken)
+        except ValueError as error:
+            check(str(error).endswith(reason), 'unexpected rejection reason')
+        else:
+            raise AssertionError(f'accepted corrupt {field}')
+        print(f'Rejected {field} mutation across all four recovery stages.')
     print('PostgreSQL 17 verified 250 orders x 2 snapshots x 4 stages. Diagnostic only.')
