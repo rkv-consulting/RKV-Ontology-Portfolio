@@ -34,3 +34,39 @@ jobs:
           PGDATABASE: rkv_test
           PGHOST: db
         run: node postgres/bridge-smoke.cjs
+
+  commerce-recovery:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Crash and restore both 250-order snapshots in an isolated PG17 container
+        run: |
+          docker run --rm --network none --user postgres --workdir /src \
+            -v "$GITHUB_WORKSPACE:/src:ro" -v "$(command -v node):/usr/local/bin/node:ro" \
+            --entrypoint /usr/local/bin/node postgres:17-bookworm \
+            postgres/trial-recovery.cjs --commerce > recovery.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: commerce-recovery-${{ github.sha }}
+          path: recovery.json
+          if-no-files-found: error
+          retention-days: 14
+
+  verify-commerce:
+    needs: commerce-recovery
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: commerce-recovery-${{ github.sha }}
+      - run: python3 rehearsal/verify-recovery.py recovery.json

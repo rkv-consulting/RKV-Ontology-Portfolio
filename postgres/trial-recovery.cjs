@@ -366,6 +366,17 @@ async function trial() {
   await client('stale_outcome','observer',staleRead+observation)('',/42501/);
   sql(observation,'observer');
   checks.push('Receipt and outcome writers reject stale transaction snapshots');
+  let commerce;
+  if (process.argv.includes('--commerce')) {
+    assert.match(version,/PostgreSQL\) 17\./);
+    const fixture=require('./commerce-recovery.cjs');
+    for (const [login,role] of Object.entries(fixture.roles)) {
+      sql("CREATE ROLE "+login+" LOGIN PASSWORD '"+pass(login)+"' IN ROLE rkv_"+role+";"+
+          "INSERT INTO rkv.principal(login,tenant,sponsor) VALUES('"+login+"','"+fixture.tenant+"','trial');");
+      users[login]=role;
+    }
+    commerce=await fixture.loadCommerce(sql);
+  }
   const interrupted=client('inflight','checker','BEGIN; '+receipt('a2'),true);
   await waitFor('inflight');
   assert.equal(sql(pending,'sender2'),'a2');
@@ -389,6 +400,7 @@ async function trial() {
     assert.equal(sql('SELECT DISTINCT proposer,reviewer FROM rkv.approval;','reviewer'),'planner|reviewer');
   }
   verify();
+  commerce?.inspect('wal');
   checks.push('Immediate server stop and WAL recovery retain the committed receipt only. No completion inferred.');
   // A second claim reports the first receipt. Retain the observation, remove credit.
   const collision=receipt('a2').replace('desk-a2','desk-a1');
@@ -408,6 +420,7 @@ async function trial() {
   await boot();
   assert.equal(sql('SHOW data_directory;'),require('node:fs').realpathSync(backup));
   verify(true);
+  commerce?.inspect('physical');
   checks.push('Physical base backup, manifest verification and independent boot preserve checked invariants');
   control('-m','fast','stop');
   await init('restored');
@@ -422,6 +435,7 @@ async function trial() {
     sql("ALTER ROLE "+login+" PASSWORD '"+pass(login)+"';");
   }
   verify(true);
+  commerce?.inspect('logical');
   checks.push('Logical restore in a distinct empty cluster with fresh trial passwords preserves checked invariants');
   // A later distinct receipt must not silently clear the manual dispute.
   sql(receipt('a2'),'checker');
@@ -472,7 +486,7 @@ async function trial() {
   assert.equal(sql("SELECT count(*) FROM rkv.dispatch_claim WHERE incident='i4';",'sender2'),'1');
   assert.equal(sql("SELECT count(*) FROM rkv.approval WHERE action_id IN ('old','new');",'reviewer'),'2');
   checks.push('Unclaimed work requires fresh approval on a distinct revision. A claim permanently excludes another admission.');
-  console.log(JSON.stringify({version,checks,recovery,externalWrites:0},null,2));
+  console.log(JSON.stringify({version,checks,recovery,externalWrites:0,commerce:commerce?.stages},null,2));
 }
 trial().catch(error=>{console.error(error);process.exitCode=1;}).finally(()=>{
   for(const child of clients)child.kill();
