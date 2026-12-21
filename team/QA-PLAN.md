@@ -126,3 +126,9 @@ Unrun checks and blockers / reviewer / PASS, FAIL or BLOCKED for stated scope
 | External use | Accountable customer, security and integration leads | Separate approval per tenant, connector and operation. See [the action audit](../docs/ACTION-AUDIT.md). Require real identity boundaries, receiver preconditions, monitoring, stop procedure and tested recovery. Keep writes disabled here. |
 
 The coordinator assigns a single owner per finding. Builders patch a new candidate, both testers repeat their lanes and the reviewer reconciles disagreements using raw evidence. A critical failure halts promotion immediately. A blocked dependency, repeated unexplained failure or exhausted budget ends the run with a named blocker. Do not schedule competing jobs, start a new paid loop, merge or deploy from these instructions.
+
+## Reproducible evidence for PR 52
+
+Run `node team/review-lane.cjs A` and `node team/review-lane.cjs B` in separate clean Node 24 checkouts at the reviewed commit. The push workflow runs each in its own runner. It retains manifests, test output and synthetic metrics for 14 days. These checks prepare evidence only. Keep each reviewer's initial conclusions separate until both are captured. Record the tested commit, reviewer identity, UTC time, commands, evidence hashes, discrepancies and unresolved items in each report.
+
+Use `node team/operator-kit.cjs /path/to/new-practice-directory` for an unscored orientation. Only distribute the participant material to operators. Use OPERATOR-SESSION.md separately with the observers for the actual trial. Never substitute the public practice shift for a blind task.

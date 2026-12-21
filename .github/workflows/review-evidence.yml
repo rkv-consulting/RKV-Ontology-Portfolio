@@ -1,0 +1,38 @@
+name: Independent review preparation
+on:
+  push:
+    branches: [codex/rkv-shift-validation-0f32611]
+permissions:
+  contents: read
+jobs:
+  evidence:
+    name: Prepare lane ${{ matrix.lane }}
+    strategy:
+      fail-fast: false
+      matrix:
+        lane: [A, B]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Run isolated checks without issuing a review decision
+        id: run
+        run: node team/review-lane.cjs ${{ matrix.lane }}
+      - uses: actions/upload-artifact@v4
+        if: always() && steps.run.outputs.evidence != ''
+        with:
+          name: qa-${{ matrix.lane }}-${{ github.sha }}
+          path: |
+            ${{ steps.run.outputs.evidence }}/manifest.json
+            ${{ steps.run.outputs.evidence }}/tests.tap
+            ${{ steps.run.outputs.evidence }}/finished.json
+            ${{ steps.run.outputs.evidence }}/ops.json
+            ${{ steps.run.outputs.evidence }}/engine.json
+            ${{ steps.run.outputs.evidence }}/metrics-*.json
+          if-no-files-found: error
+          retention-days: 14

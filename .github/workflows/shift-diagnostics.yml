@@ -5,6 +5,10 @@ on:
     paths:
       - 'allcases.cjs'
       - 'team/trials.cjs'
+      - 'team/review-lane.cjs'
+      - 'team/operator-kit.cjs'
+      - 'rehearsal/**'
+      - 'postgres/**'
       - 'lab/**'
       - 'handoff.cjs'
       - 'expected-shift.cjs'
