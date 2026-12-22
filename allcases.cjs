@@ -2,19 +2,26 @@
 globalThis.fetch=()=>{throw Error('offline')};
 const fs=require('node:fs'),path=require('node:path'),assert=require('node:assert/strict'),crypto=require('node:crypto'),{spawnSync}=require('node:child_process');
 const {trials,coverage}=require('./team/trials.cjs'),{buildPagedQueues}=require('./lab/work-queues.cjs'),{ReviewQueue}=require('./lab/queue.cjs'),{ConditionalDesk}=require('./lab/destination.cjs');
+const {publish,confirm,reportLink}=require('./lab/business-ledger.cjs');
 // An exported directory can run smoke checks but cannot claim a Git revision.
 function candidateRevision() {
  if(!fs.existsSync(path.join(__dirname,'.git')))return null;
  const git=(...args)=>spawnSync('git',args,{cwd:__dirname,encoding:'utf8'});
  const extra=git('ls-files','--others','-z');
- if(extra.status!==0 || extra.stdout.split('\0').some(name=>name && !(process.argv[2]==='compare' && name==='allcases-summary.json') && !/^allcases-(?:one|two)[01]\.jsonl$/.test(name)))return null;
+ const readback=['compare','confirm'].includes(process.argv[2]);
+ if(extra.status!==0)return null;
+ for(const name of extra.stdout.split('\0')){
+  if(!name || /^allcases-(?:one|two)[01]\.jsonl$/.test(name))continue;
+  if(readback && (name==='allcases-summary.json' || reportLink(__dirname,name)))continue;
+  return null;
+ }
  const head=git('rev-parse','--verify','HEAD');
  if(head.status!==0 || git('diff','--quiet','HEAD','--').status!==0)return null;
  assert.match(head.stdout.trim(),/^[0-9a-f]{40}$/);
  return head.stdout.trim();
 }
 const revision=candidateRevision();
-const {publish}=require('./lab/business-ledger.cjs');
+
 const hash=x=>crypto.createHash('sha256').update(JSON.stringify(x)).digest('hex');
 const fingerprintFiles=['rehearsal/test-row-audit.py','lab/business-ledger.cjs','lab/row-evidence.cjs','lab/ownership.cjs','rehearsal/audit-rows.py','team/trials.cjs','lab/queue.cjs','lab/destination.cjs','lab/work-queues.cjs','lab/exception-shift.cjs','expected-shift.cjs','reference.cjs','handoff.cjs','lab/shift-capacity.cjs','lab/order-ownership.cjs','lab/lot-reservations.cjs','lab/urgent-review.cjs','lab/property-handoff.cjs'];
 const tree=revision?spawnSync('git',['rev-parse','HEAD^{tree}'],{cwd:__dirname,encoding:'utf8'}).stdout.trim():null;
@@ -148,6 +155,12 @@ async function main(){
   return;
  }
  if(mode!=='smoke')assert.ok(revision,'Full runs require a clean Git checkout');
+ if(mode==='confirm'){
+  assert.match(part,/^allcases-(?:(?:one|two)[01]\.jsonl|summary\.json)$/);
+  confirm(path.join(__dirname,part),process.argv[4]);
+  console.log('Confirmed durable bytes only. Run compare to validate the reports.');
+  return;
+ }
  if(mode==='compare'){
   const collect=run=>[0,1].flatMap(p=>fs.readFileSync(path.join(__dirname,'allcases-'+run+p+'.jsonl'),'utf8').trim().split('\n').map(line=>JSON.parse(line)));
   const a=collect('one'),b=collect('two');

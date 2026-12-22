@@ -37,3 +37,12 @@ a fresh checkout. Shards are published only after all their cases finish.
 A post-link cleanup or directory sync failure reports PUBLICATION_UNCONFIRMED.
 Preserve the target and verify the bytes before retrying. A conflicting target
 is never replaced. A truncated or missing report cannot count as a run.
+
+If publishing a retained report fails with PUBLICATION_UNCONFIRMED,
+use the filename and SHA256 from that error with
+`node allcases.cjs confirm allcases-one0.jsonl <sha256>` (substitute the
+affected report). Confirmation checks durable bytes only. It never
+regenerates timings or gives case credit. Run compare again to check all
+shards. Only a leftover temporary hard link to the same report inode is
+recognized on readback. An unrelated temporary file blocks the checkout.
+Use a fresh checkout to regenerate a campaign if a required shard is missing.

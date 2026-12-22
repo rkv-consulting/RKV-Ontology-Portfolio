@@ -131,7 +131,7 @@ function plan(t, pages, section, actual) {
 
 function publish(file, bytes) {
   const dir = path.dirname(file);
-  const temporary = path.join(dir,'business-'+require('node:crypto').randomUUID()+'.tmp');
+  const temporary = file+'.'+require('node:crypto').randomUUID()+'.tmp';
   let linked = false;
   try {
     fs.writeFileSync(temporary,bytes,{flag:'wx',flush:true});
@@ -140,12 +140,17 @@ function publish(file, bytes) {
       fs.linkSync(temporary,file);
       linked = true;
     } catch (error) {
-      if (error.code !== 'EEXIST' || !fs.lstatSync(file).isFile()
-          || fs.readFileSync(file,'utf8') !== bytes) throw error;
-      linked = true;
-    } finally {
-      fs.unlinkSync(temporary);
+      if (error.code === 'EEXIST') {
+        try {
+          linked = fs.lstatSync(file).isFile() && fs.readFileSync(file).equals(Buffer.from(bytes));
+        } catch (inspection) { error.inspection = inspection; }
+      }
+      if (!linked) {
+        try { fs.unlinkSync(temporary); } catch (cleanup) { error.cleanup = cleanup; }
+        throw error;
+      }
     }
+    fs.unlinkSync(temporary);
     const fd = fs.openSync(dir,'r');
     try { fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
   } catch (cause) {
@@ -153,9 +158,34 @@ function publish(file, bytes) {
     const error = new Error('Evidence exists but durability is unconfirmed', {cause});
     error.code = 'PUBLICATION_UNCONFIRMED';
     error.path = file;
+    error.expectedSHA256 = require('node:crypto').createHash('sha256').update(bytes).digest('hex');
+    error.message += ' '+file+' SHA256 '+error.expectedSHA256;
     throw error;
   }
-  assert.ok(fs.readFileSync(file,'utf8')===bytes,'publication readback mismatch');
+  assert.ok(fs.readFileSync(file).equals(Buffer.from(bytes)),'publication readback mismatch');
+}
+
+// Only accept a leftover link to the very same report, never a name alone.
+function reportLink(dir,name) {
+  const match = /^(allcases-(?:(?:one|two)[01]\.jsonl|summary\.json))\.[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}\.tmp$/.exec(name);
+  if (!match) return false;
+  try {
+    const stat = n => fs.lstatSync(path.join(dir,n),{bigint:true});
+    const a = stat(match[1]), b = stat(name);
+    return a.isFile() && b.isFile() && a.dev===b.dev && a.ino===b.ino && a.nlink>1n;
+  } catch { return false; }
+}
+
+// Confirm the original bytes, including runtime metrics. No re-execution,
+// replacement, or inference of a pass from a publication receipt.
+function confirm(file, expectedSHA256) {
+  assert.match(expectedSHA256,/^[a-f0-9]{64}$/);
+  assert(fs.lstatSync(file).isFile());
+  const raw = fs.readFileSync(file);
+  assert.equal(require('node:crypto').createHash('sha256').update(raw).digest('hex'),expectedSHA256);
+  const fd = fs.openSync(path.dirname(file),'r');
+  try { fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
+  assert(fs.readFileSync(file).equals(raw));
 }
 
 function save(dir, evidence) {
@@ -170,4 +200,4 @@ function save(dir, evidence) {
     return restored;
   };
 }
-module.exports = {plan,save,publish,fitsShift};
+module.exports = {plan,save,publish,fitsShift,reportLink,confirm};

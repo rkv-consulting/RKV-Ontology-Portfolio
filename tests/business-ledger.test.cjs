@@ -90,3 +90,25 @@ test('retained reports accept identical retries and refuse partial replacement',
   assert.throws(()=>publish(file,'{'),{code:'EEXIST'});
   assert.equal(fs.readFileSync(file,'utf8'),'{}');
 });
+
+test('confirm a retained shard by its original digest after a cleanup failure',t=>{
+  const {publish,confirm,reportLink}=require('../lab/business-ledger.cjs');
+  const dir=fs.mkdtempSync(path.join(require('node:os').tmpdir(),'rkv-confirm-'));
+  t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const file=path.join(dir,'allcases-one0.jsonl');
+  const fault=t.mock.method(fs,'unlinkSync',()=>{throw Error('simulated failure')});
+  let receipt;
+  assert.throws(()=>publish(file,'{"elapsedMs":12}\n'),error=>{
+    receipt=error.expectedSHA256;
+    return error.code==='PUBLICATION_UNCONFIRMED';
+  });
+  const temp=fs.readdirSync(dir).find(n=>n.endsWith('.tmp'));
+  assert(reportLink(dir,temp));
+  assert.throws(()=>publish(file,'conflict'),{code:'EEXIST'});
+  fault.mock.restore();
+  confirm(file,receipt);
+  assert.throws(()=>confirm(file,'0'.repeat(64)));
+  fs.unlinkSync(path.join(dir,temp));
+  fs.copyFileSync(file,path.join(dir,temp));
+  assert.equal(reportLink(dir,temp),false);
+});
