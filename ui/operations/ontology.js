@@ -4,6 +4,7 @@ const label=s=>s.toLowerCase().replace(/[-_]/g,' ').replace(/^./,c=>c.toUpperCas
 const motion=true,reduceMotion=matchMedia('(prefers-reduced-motion: reduce)');
 const mobile=matchMedia('(max-width:740px)');
 const esc=s=>String(s).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;');
+let lastSelection=null;
 let cases=[],result=null,records=[],scope=[],filtered=[],focusRow,offset=0;
 function note(text,question=false){
  const p=document.createElement('p');p.textContent=text;p.className=question?'question':'';
@@ -67,7 +68,8 @@ function filter(){
  const f=el('filter').value,q=el('search').value.trim().toUpperCase();
  const exact=/^S\d+R\d+$/.test(q);
  filtered=scope.filter(r=>(f==='All'||r.action===f)&&(exact?r.id===q:r.id.includes(q)));
- const retained=filtered.indexOf(focusRow);
+ if(focusRow)lastSelection=focusRow;
+ const retained=filtered.indexOf(lastSelection);
  offset=retained<0?0:Math.floor(retained/20)*20;
  focusRow=filtered[retained<0?0:retained]??null;if(focusRow)graph();else{el('canvas').replaceChildren();el('details').textContent='No matching record'}
  table();
@@ -88,7 +90,7 @@ function changeScope(){
 }
 function answer(q){
  const text=q.toLowerCase(),ids=text.match(/\bs\d+r\d+\b/g)||[];
- if(!/^(why|when|where|what|who|how|explain|show|did|was|is|has)\b/.test(text)&&/\b(send|approve|release|delete|write|dispatch|assign|cancel|transfer)\b/.test(text))return 'Read only. I cannot change, approve or dispatch work.';
+ if(!/^(can you explain|could you explain|please explain|why|when|where|what|who|how|explain|show|did|was|is|has)\b/.test(text)&&/\b(send|approve|release|delete|write|dispatch|assign|cancel|transfer)\b/.test(text))return 'Read only. I cannot change, approve or dispatch work.';
  if(ids.length>1)return 'Ask about one record at a time.';
  if(ids.length){
   const row=scope.find(r=>r.id===ids[0].toUpperCase());
@@ -102,7 +104,16 @@ function answer(q){
   const r=result.review;
   return 'Whole case · '+label(result.handoff)+' at '+result.focus+'. Review: '+label(r.state)+'. Attempts: '+(r.attempts??'unreported')+'. Backup restore: '+(r.restored?'confirmed':'unconfirmed')+'. Internal receipts: '+fmt(result.shift.receipts)+'.';
  }
- if(/owner|selected|focus|why|this record|explain/.test(text))return focusRow?describe(focusRow):'Select a matching record first.';
+ const selected=/\b(selected|focus|this record|this exception|this order)\b/.test(text);
+ if(!selected&&/\b(exceptions?|stale|held|holds?)\b/.test(text)){
+  const [n,e,h,s]=counts();
+  const reasons=new Map();
+  for(const r of scope)if(r.state)reasons.set(r.reason,(reasons.get(r.reason)||0)+1);
+  const lines=Array.from(reasons,([reason,count])=>label(reason)+' · '+fmt(count));
+  return (el('site').value||'All sites')+' · '+fmt(n)+' records, '+fmt(e)+' exceptions, '+fmt(h)+' held and '+fmt(s)+' stale.'+
+   (lines.length?'\nException reasons across the site selection\n'+lines.join('\n'):'');
+ }
+ if(selected)return focusRow?describe(focusRow):'Select a matching record first.';
  if(/decision|proposal|breakdown|actions/.test(text)){
   const totals=new Map();for(const r of scope)totals.set(r.action,(totals.get(r.action)||0)+1);
   return Array.from(totals,([a,n])=>label(a)+' · '+fmt(n)).join('\n');
@@ -110,6 +121,7 @@ function answer(q){
  if(/summary|exception|stale|held|hold|records|overview|how many/.test(text)){
   const [n,e,h,s]=counts();return (el('site').value||'All sites')+' · '+fmt(n)+' records, '+fmt(e)+' exceptions, '+fmt(h)+' held and '+fmt(s)+' stale. Counts cover the full site selection.';
  }
+ if(/owner|selected|focus|why|this record|explain/.test(text))return focusRow?describe(focusRow):'Select a matching record first.';
  return 'I can look up a record, explain the selected decision, summarize exceptions or check recovery.';
 }
 async function get(path,method='GET'){
@@ -118,7 +130,7 @@ async function get(path,method='GET'){
 async function loadCase(){
  const i=el('choose').selectedIndex,t=cases[i];
  el('choose').disabled=el('refresh').disabled=true;
- result=focusRow=null;scope=filtered=records=[];
+ result=focusRow=lastSelection=null;scope=filtered=records=[];
  expand(false);el('workspace').hidden=true;el('conversation').replaceChildren();el('prompt').value='';
  el('state').textContent='Running the shift and checking the reference…';
  el('library').href='runs.html?case='+i;history.replaceState(null,'','?case='+i);
@@ -135,7 +147,11 @@ async function loadCase(){
 }
 el('refresh').onclick=el('choose').onchange=loadCase;
 el('site').onchange=changeScope;el('filter').onchange=el('search').oninput=filter;
-el('prev').onclick=()=>{offset-=20;focusRow=filtered[offset];table();graph()};el('next').onclick=()=>{offset+=20;focusRow=filtered[offset];table();graph()};
+function pageBy(step){
+ offset+=step;focusRow=filtered[offset];table();graph();
+ if(el(step>0?'next':'prev').disabled)el('rows').querySelector('button')?.focus();
+}
+el('prev').onclick=()=>pageBy(-20);el('next').onclick=()=>pageBy(20);
 const overlay=el('overlay');
 function expand(on){
  if(on===overlay.open)return;
@@ -149,7 +165,9 @@ function expand(on){
 el('expand').onclick=()=>expand(!overlay.open);
 overlay.oncancel=e=>{e.preventDefault();expand(false)};
 mobile.onchange=graph;
-el('chat').hidden=innerWidth<=1050;el('toggle').onclick=()=>{el('chat').hidden=!el('chat').hidden};el('close').onclick=()=>el('chat').hidden=true;
+const compact=matchMedia('(max-width:1050px)');
+compact.onchange=()=>{el('chat').hidden=compact.matches};
+el('chat').hidden=compact.matches;el('toggle').onclick=()=>{el('chat').hidden=!el('chat').hidden};el('close').onclick=()=>el('chat').hidden=true;
 el('ask').onsubmit=e=>{
  e.preventDefault();const q=el('prompt').value.trim();if(!q)return;
  note(q,true);note(result?answer(q):'No verified case available.');el('prompt').value='';
