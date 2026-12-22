@@ -22,8 +22,27 @@ def require(ok, message):
         raise ValueError(message)
 
 
+ROLES = {'commerce':'commerce-case-analyst','field-service':'field-dispatcher',
+         'property':'property-coordinator','manufacturing':'quality-planner'}
+
+
+def check_review(r):
+    if r['scenario']=='owner-change':
+        expected = dict(state='BLOCKED_STALE', attempts=0)
+    else:
+        expected = dict(state='VERIFIED', attempts=1, restored=True,
+                        interrupted=r['scenario']=='crash-after-send', receipt='SD-1')
+    # Python equates True with 1. Require exact wire types for the readback.
+    require(json.dumps(r['review'],sort_keys=True)==json.dumps(expected,sort_keys=True),
+            'review readback')
+
+
 def verify(r):
     domain, seed, sites, size, scenario = (r[k] for k in ('domain','seed','sites','records','scenario'))
+    check_review(r)
+    require(r['role']==ROLES[domain] and type(r['pages']) is int
+            and r['pages']==(size+499)//500, 'role or pagination')
+    require(r['type']=='independent-development-rehearsal', 'diagnostic type')
     short = scenario == 'shortage'
     free = [size // sites // (3 if short else 1)] * sites
     sample = SITES[domain][{'shortage':1,'owner-change':2,'partial-conflict':3}.get(scenario,0)]
@@ -33,6 +52,8 @@ def verify(r):
         ordinal = int(item.split('R')[1])
         require(0 <= ordinal < size and item == f'S{(ordinal+seed)%sites}R{ordinal}'
                 and item.startswith(site+'R') and result == sample, 'site fixture')
+    require(r['handoff']==sample, 'handoff outcome')
+    counts, probes, focus = {}, {}, None
     ev = r['rowEvidence']
     raw = zlib.decompress(base64.b64decode(ev['codes'], validate=True))
     require(len(raw)==2*size and hashlib.sha256(raw).hexdigest()==ev['sha256'], 'row count or digest')
@@ -101,6 +122,12 @@ def verify(r):
             free[site] = -1
         else:
             decision,reason,owner = 'HOLD','EARLIER_SHORTAGE','materials'
+        counts[decision] = counts.get(decision,0)+1
+        if site not in probes:
+            probes[site] = i
+        if focus is None and decision in ('URGENT','ACTION','SHORT','REVIEW','WAITLIST'):
+            focus = i
+            probes[site] = i
         expected = [decision,reason,amount,access]
         if owner:
             change = scenario=='owner-change'
@@ -123,6 +150,8 @@ def verify(r):
                 action = 'NO_DISPATCH'
             elif not i%13:
                 action = 'SKILL_HOLD'
+            elif slot==0 or slot>=15:
+                action = 'SHIFT_LIMIT'
             elif slot-last_visit[site] < 2:
                 action = 'OVERLAP'
             else:
@@ -130,7 +159,7 @@ def verify(r):
                 action, value = 'SIMULATED_VISIT', 35+30*slot
         elif domain == 'property':
             value = (-1 if conflict else 60000)-30000*(1+i%3)
-            action = 'REQUEST_ACCESS' if decision=='ROUTINE' and i%3!=2 else 'ESCALATE_NO_ENTRY'
+            action = 'REQUEST_ACCESS' if decision=='ROUTINE' and i%3==0 else 'ESCALATE_NO_ENTRY'
         elif conflict:
             action = 'LOT_REVIEW'
         elif decision!='RESERVED':
@@ -147,6 +176,13 @@ def verify(r):
         queue.append(prefix+queue_tail[code])
         if owner:
             receipts.append(prefix+receipt_tail[code])
+    if focus is None:
+        focus = 0
+    require(r['focus']==f'S{(focus+seed)%sites}R{focus}', 'wrong review focus')
+    require(r['siteChecks']==[[f'S{k}',f'S{k}R{v}',sample] for k,v in probes.items()],
+            'wrong site probe')
+    require(r['counts']==counts and all(type(n) is int for n in r['counts'].values()),
+            'decision counts')
     def digest(records):
         return hashlib.sha256(b'['+b','.join(records)+b']').hexdigest()
     require(binding.hexdigest()==business["sha256"], "business ID linkage")
@@ -157,7 +193,20 @@ def verify(r):
             [*totals.values(),sum(totals.values())], 'disposition totals')
 
 
-def identity(row, head, tree, original):
+def fingerprint(tree):
+    # Recreate the producer's UTF-8 JSON array from the pinned source files.
+    import ast
+    main = (ROOT/'allcases.cjs').read_bytes().decode()
+    names = ast.literal_eval(next(line for line in main.splitlines()
+                                  if line.startswith('const fingerprintFiles=')).split('=',1)[1].rstrip(';'))
+    require(isinstance(names,list) and all(isinstance(n,str) and (ROOT/n).resolve().is_relative_to(ROOT)
+            for n in names), 'source list')
+    data = [tree,main]+[(ROOT/name).read_bytes().decode() for name in names]
+    return hashlib.sha256(json.dumps(data,ensure_ascii=False,separators=(',',':')).encode()).hexdigest()
+
+
+def identity(row, head, tree, original, generator):
+    require(row['generator']==generator, 'generator')
     require(row['tree']==tree and row['revision']==head and row['status']=='BLOCKED'
             and row['diagnostic']=='PASS','scope')
     require(row['input']==original, 'input linkage')
@@ -167,6 +216,7 @@ def audit(folder):
     registry = json.loads(subprocess.check_output(['node','team/trials.cjs'],cwd=ROOT))
     head = subprocess.check_output(['git','rev-parse','HEAD'],cwd=ROOT,text=True).strip()
     tree = subprocess.check_output(['git','rev-parse','HEAD^{tree}'],cwd=ROOT,text=True).strip()
+    generator = fingerprint(tree)
     by_id = {t['id']:t for t in registry}
     require(len(by_id)==len(registry)==240, 'registry')
     prior = None
@@ -179,7 +229,7 @@ def audit(folder):
                     r = json.loads(line)
                     key = r['id']
                     require(key not in rows and all(r[k]==v for k,v in by_id[key].items()), 'case identity')
-                    identity(r,head,tree,inputs[key])
+                    identity(r,head,tree,inputs[key],generator)
                     verify(r)
                     rows[key] = {k:v for k,v in r.items() if k not in ('elapsedMs','peakRssKiB')}
         require(rows.keys()==by_id.keys(), 'missing cases')

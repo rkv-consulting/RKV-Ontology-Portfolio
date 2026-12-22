@@ -6,7 +6,7 @@ const {trials,coverage}=require('./team/trials.cjs'),{buildPagedQueues}=require(
 function candidateRevision() {
  if(!fs.existsSync(path.join(__dirname,'.git')))return null;
  const git=(...args)=>spawnSync('git',args,{cwd:__dirname,encoding:'utf8'});
- const extra=git('ls-files','--others','--exclude-standard','-z');
+ const extra=git('ls-files','--others','-z');
  if(extra.status!==0 || extra.stdout.split('\0').some(name=>name && !/^allcases-(?:one|two)[01]\.jsonl$/.test(name)))return null;
  const head=git('rev-parse','--verify','HEAD');
  if(head.status!==0 || git('diff','--quiet','HEAD','--').status!==0)return null;
@@ -178,7 +178,10 @@ async function main(){
   assert.equal(proof.tree,tree);
   assert.equal(proof.generator,generator);
   assert.equal(proof.cases,240);
-  assert.ok(proof.rejected>=3420);
+  // 26 fixed controls per case, plus stream permutations and receipt mutations.
+  const required = results.reduce((n,r)=>n+26+Number(r.business.dictionary.length>1)
+    +Number(r.rowEvidence.dictionary.length>1)+(r.shift.exceptions?2:0),0);
+  assert.equal(proof.rejected,required,'incomplete negative controls');
   summary.controls=proof;
   console.log(JSON.stringify(summary));
   fs.writeFileSync(path.join(__dirname,'allcases-summary.json'),JSON.stringify(summary,null,2),{flag:'wx'});

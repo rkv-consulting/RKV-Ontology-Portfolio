@@ -10,13 +10,16 @@ audit = runpy.run_path(str(root/'rehearsal/audit-rows.py'))
 verify = audit['verify']
 
 
-def reject(row, mutate):
+def reject(row, reason, mutate):
     bad = copy.deepcopy(row)
     mutate(bad)
     try:
         verify(bad)
-    except ValueError:
-        return
+    except ValueError as exc:
+        if str(exc)==reason or (reason=='decision or receipt' and str(exc).startswith(row['id']+' row ')
+                                and str(exc).endswith(' '+reason)):
+            return
+        raise AssertionError(f'expected {reason}, got {exc}') from exc
     raise AssertionError('corrupt evidence accepted')
 
 
@@ -48,35 +51,45 @@ def controls(rows):
     count = 0
     for r in rows:
         verify(r)
-        for field in ('tree','revision','input'):
+        for field in ('tree','revision','input','generator','status','diagnostic'):
             try:
-                audit['identity']({**r,field:'tampered'},r['revision'],r['tree'],r['input'])
-            except ValueError:
+                audit['identity']({**r,field:'tampered'},r['revision'],r['tree'],r['input'],r['generator'])
+            except ValueError as exc:
+                if str(exc)!={'generator':'generator','input':'input linkage'}.get(field,'scope'):
+                    raise
                 count += 1
             else:
                 raise AssertionError('accepted wrong '+field)
-        reject(r,lambda x:x['siteChecks'].pop())
-        reject(r,lambda x:x['rowEvidence']['dictionary'][0].__setitem__(1,'WRONG'))
-        reject(r,lambda x:x['shift'].update(receipts=-1))
-        reject(r,lambda x:x['rowEvidence'].update(sha256='0'*64))
-        reject(r,lambda x:x['rowEvidence']['dictionary'][-1].__setitem__(2,-1))
-        reject(r,lambda x:x['siteChecks'][0].__setitem__(1,'S0R999999'))
-        reject(r,lambda x:x.update(observed='0'*64,expected='0'*64))
-        reject(r,lambda x:x['shift'].update(observed='0'*64))
-        reject(r,lambda x:x['business']['dictionary'][0].__setitem__(0,'FORGED'))
-        reject(r,lambda x:x['business']['dictionary'][-1].__setitem__(1,-999999))
-        reject(r,lambda x:x['business']['dictionary'][0].__setitem__(2,3))
-        reject(r,lambda x:x['business'].update(sha256='0'*64))
-        count += 12
+        reject(r,'site count',lambda x:x['siteChecks'].pop())
+        reject(r,'decision or receipt',lambda x:x['rowEvidence']['dictionary'][0].__setitem__(1,'WRONG'))
+        reject(r,'disposition totals',lambda x:x['shift'].update(receipts=-1))
+        reject(r,'row count or digest',lambda x:x['rowEvidence'].update(sha256='0'*64))
+        reject(r,'decision or receipt',lambda x:x['rowEvidence']['dictionary'][-1].__setitem__(2,-1))
+        reject(r,'site fixture',lambda x:x['siteChecks'][0].__setitem__(1,'S0R999999'))
+        reject(r,'queue ID linkage',lambda x:x.update(observed='0'*64,expected='0'*64))
+        reject(r,'receipt ID linkage',lambda x:x['shift'].update(observed='0'*64))
+        reject(r,'business proposal',lambda x:x['business']['dictionary'][0].__setitem__(0,'FORGED'))
+        reject(r,'business proposal',lambda x:x['business']['dictionary'][-1].__setitem__(1,-999999))
+        reject(r,'business proposal',lambda x:x['business']['dictionary'][0].__setitem__(2,3))
+        reject(r,'business ID linkage',lambda x:x['business'].update(sha256='0'*64))
+        reject(r,'review readback',lambda x:x['review'].update(attempts=2))
+        reject(r,'review readback',lambda x:x['review'].update(receipt='FORGED'))
+        reject(r,'review readback',lambda x:x['review'].update(attempts=bool(x['review']['attempts'])))
+        reject(r,'role or pagination',lambda x:x.update(pages=0))
+        reject(r,'role or pagination',lambda x:x.update(role='other'))
+        reject(r,'handoff outcome',lambda x:x.update(handoff='UNVERIFIED'))
+        reject(r,'decision counts',lambda x:x.update(counts={}))
+        reject(r,'wrong review focus',lambda x:x.update(focus='S0R999999'))
+        count += 20
         if len(r['business']['dictionary'])>1:
-            reject(r,lambda x:exchange(x['business']))
+            reject(r,'business proposal',lambda x:exchange(x['business']))
             count += 1
         if len(r['rowEvidence']['dictionary'])>1:
-            reject(r,swap)
+            reject(r,'decision or receipt',swap)
             count += 1
         if r['shift']['exceptions']:
-            reject(r,lambda x:next(t for t in x['rowEvidence']['dictionary'] if len(t)>4).__setitem__(4,'other-site'))
-            reject(r,lambda x:next(t for t in x['rowEvidence']['dictionary'] if len(t)>4).__setitem__(5,'FORGED'))
+            reject(r,'decision or receipt',lambda x:next(t for t in x['rowEvidence']['dictionary'] if len(t)>4).__setitem__(4,'other-site'))
+            reject(r,'decision or receipt',lambda x:next(t for t in x['rowEvidence']['dictionary'] if len(t)>4).__setitem__(5,'FORGED'))
             count += 2
     return count
 

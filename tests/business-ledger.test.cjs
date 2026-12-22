@@ -1,0 +1,56 @@
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const {plan,save} = require('../lab/business-ledger.cjs');
+const {pack} = require('../lab/row-evidence.cjs');
+const tenant = 'demo-rkv';
+
+function run(section,records,decision,lots=[]) {
+  const batch = {lots,requests:records};
+  const rows = records.map(({id})=>[id,decision,null,0,'NOT_INFERRED']);
+  const ev = plan({records:records.length,sites:1,scenario:'routine'},[{[section]:batch}],section,rows);
+  const stream = require('node:zlib').inflateSync(Buffer.from(ev.codes,'base64'));
+  return records.map((_,i)=>ev.dictionary[stream.readUInt16LE(i*2)]);
+}
+
+test('property escalates at zero slack without inferring entry',()=>{
+  const records = [30001,60000,89999].map((dueAt,i)=>({tenant,id:'S0R'+i,observedAt:0,dueAt,urgent:false}));
+  assert.deepEqual(run('property',records,'ROUTINE'),[
+    ['REQUEST_ACCESS',1,1],['ESCALATE_NO_ENTRY',0,1],['ESCALATE_NO_ENTRY',-1,1]
+  ]);
+});
+
+test('technician travel must finish inside the synthetic shift',()=>{
+  const records = Array.from({length:16},(_,i)=>({tenant,id:'S0R'+i}));
+  const result = run('fieldService',records,'BOOKED');
+  assert.deepEqual(result[14],['SIMULATED_VISIT',455,1]);
+  assert.deepEqual(result[15],['SHIFT_LIMIT',0,1]);
+  assert.equal(result[2][0],'OVERLAP');
+});
+
+test('failed lots cannot be picked even with an upstream reservation',()=>{
+  const lots = [{tenant,id:'L0',sku:'S0',quality:'fail',onHand:2}];
+  const rows = [0,1].map(i=>({tenant,id:'S0R'+i,sku:'S0',lotId:'L0',qty:1}));
+  assert.deepEqual(run('manufacturing',rows,'RESERVED',lots).map(x=>x[0]),['QUALITY_HOLD','QUALITY_HOLD']);
+});
+
+test('receipt readback rejects duplicates and reordering',()=>{
+  const rows = [['S0R0','REVIEW'],['S0R1','REVIEW']];
+  const a=['S0R0','duty','HELD',0], b=['S0R1','duty','HELD',0];
+  for(const receipts of [[a,a],[b,a]]) {
+    assert.throws(()=>pack({seed:1,records:2,sites:1},rows,receipts),/unmatched or reordered/);
+  }
+});
+
+test('durable publication resists interrupted writes and duplicate saves',t=>{
+  const dir=fs.mkdtempSync(path.join(require('node:os').tmpdir(),'rkv-ledger-test-'));
+  t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  fs.writeFileSync(path.join(dir,'business-abandoned.tmp'),'{');
+  const read=save(dir,{codes:'abc'});
+  assert.throws(()=>save(dir,{codes:'other'}),{code:'EEXIST'});
+  assert.deepEqual(read(),{codes:'abc'});
+  fs.writeFileSync(path.join(dir,'business.json'),'{');
+  assert.throws(read,/changed on disk/);
+});

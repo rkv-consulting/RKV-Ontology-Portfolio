@@ -82,6 +82,7 @@ function plan(t, pages, section, actual) {
         const start = Math.floor(i / t.sites) * 30;
         if (decision !== 'BOOKED') action = 'NO_DISPATCH';
         else if (i % 13 === 0) action = 'SKILL_HOLD';
+        else if (start < 5 || start + 35 > 480) action = 'SHIFT_LIMIT';
         else if (start - 5 < (calendars.get(site) ?? -Infinity)) action = 'OVERLAP';
         else {
           action = 'SIMULATED_VISIT';
@@ -92,7 +93,7 @@ function plan(t, pages, section, actual) {
         assert.equal(access, 'NOT_INFERRED');
         const eta = (i % 3 + 1) * 30000;
         const slack = r.dueAt - r.observedAt - eta;
-        action = r.urgent || slack < 0 ? 'ESCALATE_NO_ENTRY' : 'REQUEST_ACCESS';
+        action = r.urgent || slack <= 0 ? 'ESCALATE_NO_ENTRY' : 'REQUEST_ACCESS';
         value = slack;
       } else {
         const lot = stock.get(r.lotId);
@@ -122,9 +123,21 @@ function plan(t, pages, section, actual) {
 
 function save(dir, evidence) {
   const file = path.join(dir,'business.json');
-  fs.writeFileSync(file,JSON.stringify(evidence),{flag:'wx',flush:true});
+  const temporary = path.join(dir,'business-'+require('node:crypto').randomUUID()+'.tmp');
+  const bytes = JSON.stringify(evidence);
+  fs.writeFileSync(temporary,bytes,{flag:'wx',flush:true});
+  try {
+    // Publish a complete file without overwriting an earlier result.
+    fs.linkSync(temporary,file);
+  } finally {
+    fs.unlinkSync(temporary);
+  }
+  const fd = fs.openSync(dir,'r');
+  try { fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
   return () => {
-    const restored = JSON.parse(fs.readFileSync(file,'utf8'));
+    const persisted = fs.readFileSync(file,'utf8');
+    assert.ok(persisted === bytes,'business evidence changed on disk');
+    const restored = JSON.parse(persisted);
     assert.deepEqual(restored,evidence);
     return restored;
   };
