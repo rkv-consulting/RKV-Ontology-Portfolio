@@ -40,7 +40,7 @@ function prepare(dir,t,rows){
  }finally{ledger.close()}
  return records.length;
 }
-function processShift(dir,t,send){
+function processShift(dir,t,send,onReadback){
  const ledger=new DatabaseSync(path.join(dir,'dispatch.sqlite'),{readOnly:true});
  const desk=new DatabaseSync(path.join(dir,'receiver.sqlite'));
  try{
@@ -74,6 +74,7 @@ function processShift(dir,t,send){
   }
   assert.equal(desk.prepare('SELECT count(*) n FROM receipts').get().n,batches);
   if(send)desk.exec('COMMIT');
+  if(!send && onReadback)onReadback(output);
   return {observed:hash(output),exceptions:output.length,receipts,holds,stale,batches};
  }finally{desk.close();ledger.close()}
 }

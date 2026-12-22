@@ -13,7 +13,7 @@ function candidateRevision() {
 }
 const revision=candidateRevision();
 const hash=x=>crypto.createHash('sha256').update(JSON.stringify(x)).digest('hex');
-const fingerprintFiles=['team/trials.cjs','lab/queue.cjs','lab/destination.cjs','lab/work-queues.cjs','lab/exception-shift.cjs','expected-shift.cjs','reference.cjs','handoff.cjs','lab/shift-capacity.cjs','lab/order-ownership.cjs','lab/lot-reservations.cjs','lab/urgent-review.cjs','lab/property-handoff.cjs'];
+const fingerprintFiles=['lab/row-evidence.cjs','lab/ownership.cjs','rehearsal/audit-rows.py','team/trials.cjs','lab/queue.cjs','lab/destination.cjs','lab/work-queues.cjs','lab/exception-shift.cjs','expected-shift.cjs','reference.cjs','handoff.cjs','lab/shift-capacity.cjs','lab/order-ownership.cjs','lab/lot-reservations.cjs','lab/urgent-review.cjs','lab/property-handoff.cjs'];
 const generator=hash([fs.readFileSync(__filename,'utf8'),...fingerprintFiles.map(p=>fs.readFileSync(path.join(__dirname,p),'utf8'))]);
 const tenant='demo-rkv', shiftClock=Date.parse('2026-01-05T09:00:00Z');
 const names={'commerce':['commerce','commerce-case-analyst'],'field-service':['fieldService','field-dispatcher'],'property':['property','property-coordinator'],'manufacturing':['manufacturing','quality-planner']};
@@ -65,7 +65,7 @@ function simulate(t,negative=false,dir){
   totals.forEach((r,s)=>{assert.equal(r.booked??r.reserved,load[s]);assert.equal(r.remaining,cap-load[s])})
  }
  const focus=actual.findIndex(r=>['URGENT','ACTION','SHORT','REVIEW','WAITLIST'].includes(r[1]));
- const ledger=require('./lab/exception-shift.cjs'); const expectedExceptions=require('./expected-shift.cjs')(t,independent);const shiftExpected=hash(expectedExceptions);assert.equal(ledger.prepare(dir,t,actual),expectedExceptions.length);return {shiftExpected,input,expected:digest,observed,role,counts:result.counts,focus:actual[focus<0?0:focus][0],pages:pages.length};
+ const ledger=require('./lab/exception-shift.cjs'); const expectedExceptions=require('./expected-shift.cjs')(t,independent);const shiftExpected=hash(expectedExceptions);assert.equal(ledger.prepare(dir,t,actual),expectedExceptions.length);return {actual,shiftExpected,input,expected:digest,observed,role,counts:result.counts,focus:actual[focus<0?0:focus][0],pages:pages.length};
 }
 function open(dir,meta,mode){
  const {t,focus,role,observed}=meta;
@@ -150,8 +150,8 @@ async function main(){
     assert.equal(row.shiftExpected,row.shift?.observed,'exception ledger mismatch');
    }
   }
-  const results=a.filter((r,i)=>r.diagnostic==='PASS'&&b[i].diagnostic==='PASS'&&r.id===b[i].id&&r.generator===generator&&b[i].generator===generator&&JSON.stringify(r.shift)===JSON.stringify(b[i].shift)&&r.handoff===b[i].handoff&&r.input===b[i].input&&r.observed===b[i].observed&&JSON.stringify(r.review)===JSON.stringify(b[i].review));
-  const summary={revision,generator,totals:Object.fromEntries(['exceptions','receipts','holds','stale'].map(k=>[k,results.reduce((s,r)=>s+r.shift[k],0)])),registered:a.length,repeatMatched:results.length,recordsPerRun:results.reduce((n,r)=>n+r.records,0),crashReadbacks:results.filter(r=>r.review.interrupted).length,staleHeld:results.filter(r=>r.review.state==='BLOCKED_STALE').length,recoveredBackups:results.filter(r=>r.review.restored).length,formalCoverage:coverage(a,revision).completed,formalBlock:'all queue exceptions checked; domain-specific fixture sampled; human sign-off and full acceptance pending'};
+  const results=a.filter((r,i)=>r.diagnostic==='PASS'&&b[i].diagnostic==='PASS'&&r.id===b[i].id&&r.generator===generator&&b[i].generator===generator&&JSON.stringify(r.shift)===JSON.stringify(b[i].shift)&&JSON.stringify(r.rowEvidence)===JSON.stringify(b[i].rowEvidence)&&JSON.stringify(r.siteChecks)===JSON.stringify(b[i].siteChecks)&&r.handoff===b[i].handoff&&r.input===b[i].input&&r.observed===b[i].observed&&JSON.stringify(r.review)===JSON.stringify(b[i].review));
+  const summary={revision,generator,totals:Object.fromEntries(['exceptions','receipts','holds','stale'].map(k=>[k,results.reduce((s,r)=>s+r.shift[k],0)])),registered:a.length,repeatMatched:results.length,recordsPerRun:results.reduce((n,r)=>n+r.records,0),crashReadbacks:results.filter(r=>r.review.interrupted).length,staleHeld:results.filter(r=>r.review.state==='BLOCKED_STALE').length,recoveredBackups:results.filter(r=>r.review.restored).length,siteChecks:results.reduce((n,r)=>n+r.siteChecks.length,0),formalCoverage:coverage(a,revision).completed,formalBlock:'all queue exceptions checked; separate domain fixture sampled once per site; human sign-off and full acceptance pending'};
   assert.equal(summary.repeatMatched,240);
   assert.equal(summary.formalCoverage,0);
   assert.equal(summary.recordsPerRun,8820000);
@@ -170,12 +170,29 @@ async function main(){
   const start=performance.now(),dir=fs.mkdtempSync(path.join(__dirname,'disposable-'));
   const row={...t,revision,generator,status:'BLOCKED',diagnostic:'FAIL',type:'independent-development-rehearsal'};
   try{
-   const check=simulate(t,false,dir);Object.assign(row,check);
-   row.handoff=require('./handoff.cjs')(dir,{t,focus:check.focus});
+   const {actual,...check}=simulate(t,false,dir);Object.assign(row,check);
+   const sites=new Map();
+   for(const [id,decision] of actual){
+    const site=id.split('R')[0];
+    if(!sites.has(site)||id===check.focus)sites.set(site,id);
+   }
+   assert.equal(sites.size,t.sites);
+   row.siteChecks=[];
+   for(const [site,focus] of sites){
+    const folder=path.join(dir,site);
+    fs.mkdirSync(folder);
+    const outcome=require('./handoff.cjs')(folder,{t,focus});
+    row.siteChecks.push([site,focus,outcome]);
+    if(focus===check.focus)row.handoff=outcome;
+   }
+   assert.ok(row.handoff);
+
    const {processShift}=require('./lab/exception-shift.cjs');
    if(t.scenario!=='crash-after-send')processShift(dir,t,true);
    row.review=await runCase(dir,{t,focus:check.focus,role:check.role,observed:hash([check.observed,check.focus,row.handoff])});
-   row.shift=processShift(dir,t,false);
+   row.shift=processShift(dir,t,false,readback=>{
+    row.rowEvidence=require('./lab/row-evidence.cjs').pack(t,actual,readback);
+   });
    assert.equal(row.shift.observed,row.shiftExpected);
    assert.equal(row.shift.receipts+row.shift.holds+row.shift.stale,row.shift.exceptions);
    row.diagnostic='PASS';

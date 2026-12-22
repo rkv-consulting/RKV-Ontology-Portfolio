@@ -1,0 +1,125 @@
+"""Offline cross-check of every encoded queue row and receiver disposition."""
+import base64
+import hashlib
+import json
+from pathlib import Path
+import subprocess
+import struct
+import zlib
+
+ROOT = Path(__file__).resolve().parents[1]
+SITES = {
+    'commerce': ('REVIEW_CONFIRMED','BREAK_EVEN_HOLD','REASSIGNED','QUARANTINED'),
+    'field-service': ('SIMULATED_ONLY','OVERLAP','SIMULATED_ONLY','NO_QUALIFICATION'),
+    'property': ('ESCALATED','ESCALATED','TRANSFERRED','WARNING_RECOVERED'),
+    'manufacturing': ('SUFFICIENT','SHORTAGE','QUALITY','SUFFICIENT'),
+}
+
+
+def require(ok, message):
+    if not ok:
+        raise ValueError(message)
+
+
+def verify(r):
+    domain, seed, sites, size, scenario = (r[k] for k in ('domain','seed','sites','records','scenario'))
+    short = scenario == 'shortage'
+    free = [size // sites // (3 if short else 1)] * sites
+    sample = SITES[domain][{'shortage':1,'owner-change':2,'partial-conflict':3}.get(scenario,0)]
+    require(len(r['siteChecks']) == sites, 'site count')
+    require({x[0] for x in r['siteChecks']} == {f'S{i}' for i in range(sites)}, 'site coverage')
+    for site, item, result in r['siteChecks']:
+        ordinal = int(item.split('R')[1])
+        require(0 <= ordinal < size and item == f'S{(ordinal+seed)%sites}R{ordinal}'
+                and item.startswith(site+'R') and result == sample, 'site fixture')
+    ev = r['rowEvidence']
+    raw = zlib.decompress(base64.b64decode(ev['codes'], validate=True))
+    require(len(raw)==2*size and hashlib.sha256(raw).hexdigest()==ev['sha256'], 'row count or digest')
+    codes = struct.unpack('<'+str(size)+'H',raw)
+    require(set(codes)==set(range(len(ev['dictionary']))), 'unknown or unused code')
+    totals = dict(REVIEWED=0,HELD=0,REAPPROVAL=0)
+    x = seed
+    for i, code in enumerate(codes):
+        x = (1664525*x+1013904223) % 4294967296
+        site = (i+seed) % sites
+        conflict = scenario=='partial-conflict' and (i==size-1 or (i-seed)%127==0)
+        owner, amount, access = None, 0, None
+        if domain=='commerce':
+            amount = x%3+1 if short else 0
+            if conflict:
+                decision,reason,owner,amount = 'REVIEW','REVERSAL_EXCEEDS_COVERAGE','account-review',0
+            elif x%5==0:
+                decision,reason,owner = 'ACTION','REVERSED_UNCOVERED','fulfillment'
+                amount += 1
+            elif amount:
+                decision,reason,owner = 'ACTION','UNCOVERED','fulfillment'
+            else:
+                decision,reason = 'CLEAR','COVERED'
+        elif domain=='field-service':
+            if not x%19:
+                decision,reason = 'CLOSED','DECLINED'
+            elif not x%11:
+                decision,reason = 'CLOSED','INELIGIBLE'
+            elif conflict:
+                decision,reason,owner = 'REVIEW','UNKNOWN_SLOT','dispatcher'
+            elif free[site]:
+                decision,reason = 'BOOKED','CAPACITY_AVAILABLE'
+                free[site] -= 1
+            else:
+                decision,reason,owner = 'WAITLIST','SLOT_FULL','dispatcher'
+        elif domain=='property':
+            access = 'NOT_INFERRED'
+            if conflict or x%(4 if short else 43)==0:
+                decision,reason,owner = 'URGENT','CHECK_DEADLINE' if conflict else 'REPORTED_URGENT','duty'
+            else:
+                decision,reason = 'ROUTINE','REPORTED_ROUTINE'
+        elif conflict:
+            decision,reason,owner = 'REVIEW','UNKNOWN_LOT','quality'
+        elif free[site]>0:
+            decision,reason = 'RESERVED','ALLOCATED'
+            free[site] -= 1
+        elif free[site]==0:
+            decision,reason,owner,amount = 'SHORT','INSUFFICIENT_INVENTORY','materials',1
+            free[site] = -1
+        else:
+            decision,reason,owner = 'HOLD','EARLIER_SHORTAGE','materials'
+        expected = [decision,reason,amount,access]
+        if owner:
+            change = scenario=='owner-change'
+            hold = decision in ('HOLD','REVIEW') or reason=='CHECK_DEADLINE'
+            state = 'HELD' if hold else 'REAPPROVAL' if change else 'REVIEWED'
+            totals[state] += 1
+            expected.extend([f'{owner}-S{site}'+('-next' if change else ''),state,amount])
+        if ev['dictionary'][code] != expected:
+            raise ValueError(f"{r['id']} row {i} decision or receipt")
+    shift = r['shift']
+    require([shift[k] for k in ('receipts','holds','stale','exceptions')] ==
+            [*totals.values(),sum(totals.values())], 'disposition totals')
+
+
+def audit(folder):
+    registry = json.loads(subprocess.check_output(['node','team/trials.cjs'],cwd=ROOT))
+    head = subprocess.check_output(['git','rev-parse','HEAD'],cwd=ROOT,text=True).strip()
+    by_id = {t['id']:t for t in registry}
+    require(len(by_id)==len(registry)==240, 'registry')
+    prior = None
+    for run in ['one','two']:
+        rows = {}
+        for part in range(2):
+            with (folder/f'allcases-{run}{part}.jsonl').open() as source:
+                for line in source:
+                    r = json.loads(line)
+                    key = r['id']
+                    require(key not in rows and all(r[k]==v for k,v in by_id[key].items()), 'case identity')
+                    require(r['revision']==head and r['status']=='BLOCKED' and r['diagnostic']=='PASS','scope')
+                    verify(r)
+                    rows[key] = {k:v for k,v in r.items() if k not in ('elapsedMs','peakRssKiB')}
+        require(rows.keys()==by_id.keys(), 'missing cases')
+        require(prior is None or prior==rows,'nonrepeatable evidence')
+        prior = rows
+        print(run,len(rows),sum(r['records'] for r in rows.values()),'rows,',
+              sum(len(r['siteChecks']) for r in rows.values()),'site probes. No formal credit.')
+
+
+if __name__=='__main__':
+    audit(Path(sys.argv[1]) if len(sys.argv)>1 else ROOT)
