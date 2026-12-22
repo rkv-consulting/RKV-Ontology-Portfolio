@@ -39,6 +39,13 @@ def verify(r):
     codes = struct.unpack('<'+str(size)+'H',raw)
     require(set(codes)==set(range(len(ev['dictionary']))), 'unknown or unused code')
     totals = dict(REVIEWED=0,HELD=0,REAPPROVAL=0)
+    # Rebuild the original JSON arrays, including the full IDs that are
+    # implicit in the compressed stream. Compare with both production digests.
+    def suffix(values):
+        return json.dumps(values,separators=(',',':')).encode()[1:]
+    queue_tail = [suffix(r[:4]) for r in ev['dictionary']]
+    receipt_tail = [suffix(r[4:]) for r in ev['dictionary']]
+    queue, receipts = [], []
     x = seed
     for i, code in enumerate(codes):
         x = (1664525*x+1013904223) % 4294967296
@@ -93,7 +100,15 @@ def verify(r):
             expected.extend([f'{owner}-S{site}'+('-next' if change else ''),state,amount])
         if ev['dictionary'][code] != expected:
             raise ValueError(f"{r['id']} row {i} decision or receipt")
+        prefix = f'["S{site}R{i}",'.encode()
+        queue.append(prefix+queue_tail[code])
+        if owner:
+            receipts.append(prefix+receipt_tail[code])
+    def digest(records):
+        return hashlib.sha256(b'['+b','.join(records)+b']').hexdigest()
     shift = r['shift']
+    require(digest(queue)==r['observed']==r['expected'], 'queue ID linkage')
+    require(digest(receipts)==shift['observed']==r['shiftExpected'], 'receipt ID linkage')
     require([shift[k] for k in ('receipts','holds','stale','exceptions')] ==
             [*totals.values(),sum(totals.values())], 'disposition totals')
 
@@ -101,6 +116,7 @@ def verify(r):
 def audit(folder):
     registry = json.loads(subprocess.check_output(['node','team/trials.cjs'],cwd=ROOT))
     head = subprocess.check_output(['git','rev-parse','HEAD'],cwd=ROOT,text=True).strip()
+    tree = subprocess.check_output(['git','rev-parse','HEAD^{tree}'],cwd=ROOT,text=True).strip()
     by_id = {t['id']:t for t in registry}
     require(len(by_id)==len(registry)==240, 'registry')
     prior = None
@@ -112,7 +128,7 @@ def audit(folder):
                     r = json.loads(line)
                     key = r['id']
                     require(key not in rows and all(r[k]==v for k,v in by_id[key].items()), 'case identity')
-                    require(r['revision']==head and r['status']=='BLOCKED' and r['diagnostic']=='PASS','scope')
+                    require(r['tree']==tree and r['revision']==head and r['status']=='BLOCKED' and r['diagnostic']=='PASS','scope')
                     verify(r)
                     rows[key] = {k:v for k,v in r.items() if k not in ('elapsedMs','peakRssKiB')}
         require(rows.keys()==by_id.keys(), 'missing cases')

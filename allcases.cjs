@@ -6,6 +6,8 @@ const {trials,coverage}=require('./team/trials.cjs'),{buildPagedQueues}=require(
 function candidateRevision() {
  if(!fs.existsSync(path.join(__dirname,'.git')))return null;
  const git=(...args)=>spawnSync('git',args,{cwd:__dirname,encoding:'utf8'});
+ const extra=git('ls-files','--others','--exclude-standard','-z');
+ if(extra.status!==0 || extra.stdout.split('\0').some(name=>name && !/^allcases-(?:one|two)[01]\.jsonl$/.test(name)))return null;
  const head=git('rev-parse','--verify','HEAD');
  if(head.status!==0 || git('diff','--quiet','HEAD','--').status!==0)return null;
  assert.match(head.stdout.trim(),/^[0-9a-f]{40}$/);
@@ -14,13 +16,16 @@ function candidateRevision() {
 const revision=candidateRevision();
 const hash=x=>crypto.createHash('sha256').update(JSON.stringify(x)).digest('hex');
 const fingerprintFiles=['lab/row-evidence.cjs','lab/ownership.cjs','rehearsal/audit-rows.py','team/trials.cjs','lab/queue.cjs','lab/destination.cjs','lab/work-queues.cjs','lab/exception-shift.cjs','expected-shift.cjs','reference.cjs','handoff.cjs','lab/shift-capacity.cjs','lab/order-ownership.cjs','lab/lot-reservations.cjs','lab/urgent-review.cjs','lab/property-handoff.cjs'];
-const generator=hash([fs.readFileSync(__filename,'utf8'),...fingerprintFiles.map(p=>fs.readFileSync(path.join(__dirname,p),'utf8'))]);
+const tree=revision?spawnSync('git',['rev-parse','HEAD^{tree}'],{cwd:__dirname,encoding:'utf8'}).stdout.trim():null;
+if(revision)assert.match(tree,/^[a-f0-9]{40}$/);
+const generator=hash([tree,fs.readFileSync(__filename,'utf8'),...fingerprintFiles.map(p=>fs.readFileSync(path.join(__dirname,p),'utf8'))]);
 const tenant='demo-rkv', shiftClock=Date.parse('2026-01-05T09:00:00Z');
 const names={'commerce':['commerce','commerce-case-analyst'],'field-service':['fieldService','field-dispatcher'],'property':['property','property-coordinator'],'manufacturing':['manufacturing','quality-planner']};
 const label=['CLEAR','COVERED',0];
 function simulate(t,negative=false,dir){
  const n=t.records,S=t.sites, seed=t.seed, conflict=t.scenario==='partial-conflict',short=t.scenario==='shortage';
  const [section,role]=names[t.domain],pages=[],expected=[],load=Array(S).fill(0),first=new Set();
+ assert.equal(n%S,0);
  const per=n/S,cap=short?Math.floor(per/3):per, slots=[],lots=[],inventory=[];
  for(let s=0;s<S;s++){const sku='S'+s;slots.push({tenant,id:sku,capacity:cap});lots.push({tenant,id:'L'+s,quality:'pass',sku,onHand:cap});inventory.push({tenant,sku,onHand:cap})}
  let x=seed;
@@ -156,6 +161,10 @@ async function main(){
   assert.equal(summary.formalCoverage,0);
   assert.equal(summary.recordsPerRun,8820000);
   assert.deepEqual([summary.crashReadbacks,summary.staleHeld,summary.recoveredBackups],[48,48,192]);
+  assert.equal(summary.siteChecks,4480);
+  const audit=spawnSync('python3',['rehearsal/audit-rows.py'],{cwd:__dirname,encoding:'utf8',timeout:600000});
+  assert.equal(audit.status,0,audit.stderr||String(audit.error));
+  console.error(audit.stdout.trim());
   console.log(JSON.stringify(summary));
   fs.writeFileSync(path.join(__dirname,'allcases-summary.json'),JSON.stringify(summary,null,2),{flag:'wx'});
   return;
@@ -167,8 +176,8 @@ async function main(){
  let done=0,fail=0;
  for(const [index,t] of trials.entries()){
   if(mode==='smoke'?t.records!==250||t.seed!==17:Math.floor(index/20)%2!==Number(part))continue;
-  const start=performance.now(),dir=fs.mkdtempSync(path.join(__dirname,'disposable-'));
-  const row={...t,revision,generator,status:'BLOCKED',diagnostic:'FAIL',type:'independent-development-rehearsal'};
+  const start=performance.now(),dir=fs.mkdtempSync(path.join(require('node:os').tmpdir(),'rkv-shift-'));
+  const row={...t,revision,tree,generator,status:'BLOCKED',diagnostic:'FAIL',type:'independent-development-rehearsal'};
   try{
    const {actual,...check}=simulate(t,false,dir);Object.assign(row,check);
    const sites=new Map();

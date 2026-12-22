@@ -41,7 +41,6 @@ jobs:
             if ((status)); then exit 1; fi
           done
           node allcases.cjs compare
-          python3 rehearsal/audit-rows.py
           python3 rehearsal/test-row-audit.py
           git diff --exit-code HEAD
       - uses: actions/upload-artifact@v4
