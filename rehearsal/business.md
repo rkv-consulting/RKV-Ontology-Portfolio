@@ -15,8 +15,16 @@ These are synthetic assumptions separate from the original queue and site fixtur
   Value is occupied-through minute or zero.
 * Property uses 30, 60 and 90 second arrival estimates. Value is deadline slack
   in milliseconds. No access is granted.
-* Manufacturing adds an inspection hold every seventeenth row. Value is stock
+* Manufacturing adds an inspection hold every seventeenth row
+  and holds the entire first site lot in partial conflicts. Value is stock
   remaining after each simulated pick, or zero when there is no pick.
 
 Indices start at zero. Version 2 marks a transfer. These are proposals only.
 The separate site fixtures, crash exercises and formal acceptance gates still apply.
+
+Commerce batches reject foreign tenants before mapping to the engine's demo
+namespace. On transfer, a second assessment presents the prior owner with a
+consistent account manifest and must fail against the current binding.
+The owner version field alone is a scenario label. Other domains do not use
+commerce bindings. The comparison regenerates inputs and validates both runs
+before mutating their common facts and recording the count in the summary.

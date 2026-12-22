@@ -15,14 +15,14 @@ function candidateRevision() {
 }
 const revision=candidateRevision();
 const hash=x=>crypto.createHash('sha256').update(JSON.stringify(x)).digest('hex');
-const fingerprintFiles=['lab/business-ledger.cjs','lab/row-evidence.cjs','lab/ownership.cjs','rehearsal/audit-rows.py','team/trials.cjs','lab/queue.cjs','lab/destination.cjs','lab/work-queues.cjs','lab/exception-shift.cjs','expected-shift.cjs','reference.cjs','handoff.cjs','lab/shift-capacity.cjs','lab/order-ownership.cjs','lab/lot-reservations.cjs','lab/urgent-review.cjs','lab/property-handoff.cjs'];
+const fingerprintFiles=['rehearsal/test-row-audit.py','lab/business-ledger.cjs','lab/row-evidence.cjs','lab/ownership.cjs','rehearsal/audit-rows.py','team/trials.cjs','lab/queue.cjs','lab/destination.cjs','lab/work-queues.cjs','lab/exception-shift.cjs','expected-shift.cjs','reference.cjs','handoff.cjs','lab/shift-capacity.cjs','lab/order-ownership.cjs','lab/lot-reservations.cjs','lab/urgent-review.cjs','lab/property-handoff.cjs'];
 const tree=revision?spawnSync('git',['rev-parse','HEAD^{tree}'],{cwd:__dirname,encoding:'utf8'}).stdout.trim():null;
 if(revision)assert.match(tree,/^[a-f0-9]{40}$/);
 const generator=hash([tree,fs.readFileSync(__filename,'utf8'),...fingerprintFiles.map(p=>fs.readFileSync(path.join(__dirname,p),'utf8'))]);
 const tenant='demo-rkv', shiftClock=Date.parse('2026-01-05T09:00:00Z');
 const names={'commerce':['commerce','commerce-case-analyst'],'field-service':['fieldService','field-dispatcher'],'property':['property','property-coordinator'],'manufacturing':['manufacturing','quality-planner']};
 const label=['CLEAR','COVERED',0];
-function simulate(t,negative=false,dir){
+function simulate(t,negative=false,dir,inputOnly=false){
  const n=t.records,S=t.sites, seed=t.seed, conflict=t.scenario==='partial-conflict',short=t.scenario==='shortage';
  const [section,role]=names[t.domain],pages=[],expected=[],load=Array(S).fill(0),first=new Set();
  assert.equal(n%S,0);
@@ -57,7 +57,9 @@ function simulate(t,negative=false,dir){
   }
   expected.push([id,...e,section==='property'?'NOT_INFERRED':null])
  }
- const input=hash([t,pages]),independent=require('./reference.cjs')(t,pages),digest=hash(independent);
+ const input=hash([t,pages]);
+ if(inputOnly)return input;
+ const independent=require('./reference.cjs')(t,pages),digest=hash(independent);
  assert.equal(hash(expected),digest,'generator vs blind ledger');
  const result=buildPagedQueues(pages).queues[section];
  assert.equal(result.role,role);assert.equal(result.items.length,n);
@@ -140,6 +142,10 @@ async function main(){
   const job=open(part,meta,'interrupt');await job.stage();throw Error('No interruption')
  }
  assert.equal(new Set(trials.map(t=>t.id)).size,240);
+ if(mode==='inputs'){
+  console.log(JSON.stringify(Object.fromEntries(trials.map(t=>[t.id,simulate(t,false,null,true)]))));
+  return;
+ }
  if(mode!=='smoke')assert.ok(revision,'Full runs require a clean Git checkout');
  if(mode==='compare'){
   const collect=run=>[0,1].flatMap(p=>fs.readFileSync(path.join(__dirname,'allcases-'+run+p+'.jsonl'),'utf8').trim().split('\n').map(line=>JSON.parse(line)));
@@ -165,6 +171,15 @@ async function main(){
   const audit=spawnSync('python3',['rehearsal/audit-rows.py'],{cwd:__dirname,encoding:'utf8',timeout:600000});
   assert.equal(audit.status,0,audit.stderr||String(audit.error));
   console.error(audit.stdout.trim());
+  const controls=spawnSync('python3',['rehearsal/test-row-audit.py'],{cwd:__dirname,encoding:'utf8',timeout:900000});
+  assert.equal(controls.status,0,controls.stderr||String(controls.error));
+  const proof=JSON.parse(controls.stdout);
+  assert.equal(proof.revision,revision);
+  assert.equal(proof.tree,tree);
+  assert.equal(proof.generator,generator);
+  assert.equal(proof.cases,240);
+  assert.ok(proof.rejected>=3420);
+  summary.controls=proof;
   console.log(JSON.stringify(summary));
   fs.writeFileSync(path.join(__dirname,'allcases-summary.json'),JSON.stringify(summary,null,2),{flag:'wx'});
   return;

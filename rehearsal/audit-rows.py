@@ -41,7 +41,7 @@ def verify(r):
     require(len(stream)==2*size, 'business coverage')
     proposals = struct.unpack('<'+str(size)+'H',stream)
     table = business['dictionary']
-    encoded = [json.dumps(v,separators=(',',':')).encode() for v in table]
+    encoded = [json.dumps(v,ensure_ascii=False,separators=(',',':')).encode() for v in table]
     require(len(set(encoded))==len(table) and set(proposals)==set(range(len(table))), 'business codes')
     binding = hashlib.sha256()
     last_visit = [-2]*sites
@@ -52,7 +52,7 @@ def verify(r):
     # Rebuild the original JSON arrays, including the full IDs that are
     # implicit in the compressed stream. Compare with both production digests.
     def suffix(values):
-        return json.dumps(values,separators=(',',':')).encode()[1:]
+        return json.dumps(values,ensure_ascii=False,separators=(',',':')).encode()[1:]
     queue_tail = [suffix(r[:4]) for r in ev['dictionary']]
     receipt_tail = [suffix(r[4:]) for r in ev['dictionary']]
     queue, receipts = [], []
@@ -135,7 +135,7 @@ def verify(r):
             action = 'LOT_REVIEW'
         elif decision!='RESERVED':
             action = 'NO_ISSUE'
-        elif i%17==0:
+        elif i%17==0 or (scenario=='partial-conflict' and site==0):
             action = 'QUALITY_HOLD'
         else:
             remaining[site] -= 1
@@ -157,6 +157,12 @@ def verify(r):
             [*totals.values(),sum(totals.values())], 'disposition totals')
 
 
+def identity(row, head, tree, original):
+    require(row['tree']==tree and row['revision']==head and row['status']=='BLOCKED'
+            and row['diagnostic']=='PASS','scope')
+    require(row['input']==original, 'input linkage')
+
+
 def audit(folder):
     registry = json.loads(subprocess.check_output(['node','team/trials.cjs'],cwd=ROOT))
     head = subprocess.check_output(['git','rev-parse','HEAD'],cwd=ROOT,text=True).strip()
@@ -164,6 +170,7 @@ def audit(folder):
     by_id = {t['id']:t for t in registry}
     require(len(by_id)==len(registry)==240, 'registry')
     prior = None
+    inputs = json.loads(subprocess.check_output(['node','allcases.cjs','inputs'],cwd=ROOT))
     for run in ['one','two']:
         rows = {}
         for part in range(2):
@@ -172,7 +179,7 @@ def audit(folder):
                     r = json.loads(line)
                     key = r['id']
                     require(key not in rows and all(r[k]==v for k,v in by_id[key].items()), 'case identity')
-                    require(r['tree']==tree and r['revision']==head and r['status']=='BLOCKED' and r['diagnostic']=='PASS','scope')
+                    identity(r,head,tree,inputs[key])
                     verify(r)
                     rows[key] = {k:v for k,v in r.items() if k not in ('elapsedMs','peakRssKiB')}
         require(rows.keys()==by_id.keys(), 'missing cases')
@@ -180,6 +187,9 @@ def audit(folder):
         prior = rows
         print(run,len(rows),sum(r['records'] for r in rows.values()),'rows,',
               sum(len(r['siteChecks']) for r in rows.values()),'site probes. No formal credit.')
+
+
+    return prior
 
 
 if __name__=='__main__':

@@ -11,6 +11,7 @@ function commerceBatch(orders, offset, transfer) {
   const input = {orders:[], accounts:[], bindings:[], at:1,
     manifest:{tenant:'demo',commitments:[],accounts:[]}};
   const actions = new Map();
+  assert(orders.every(r => r.tenant === "demo-rkv"));
   orders.forEach(({id,lines:[line]}, j) => {
     if (line.reversedQty > line.coveredQty) return;
     const n = offset+j;
@@ -27,6 +28,15 @@ function commerceBatch(orders, offset, transfer) {
   if (input.orders.length) {
     const result = require('./order-ownership.cjs').assessOrders(input);
     assert.equal(result.status,'READY');
+    if (transfer) {
+      const stale = {...input.orders[0],customer:'A'+input.orders[0].customer.slice(1)};
+      const previous = require('./order-ownership.cjs').assessOrders({
+        ...input, orders:[stale,...input.orders.slice(1)],
+        accounts:[{...input.accounts[0],customer:stale.customer},...input.accounts.slice(1)],
+        manifest:{...input.manifest,accounts:[stale.customer,...input.manifest.accounts.slice(1)]}
+      });
+      assert.equal(previous.reason,'OWNER_MISMATCH');
+    }
     for (const group of [...result.holds,...result.reviews]) {
       assert.equal(group.orderIds.length,1);
       actions.set(group.orderIds[0],group.reason ?? 'REVIEW_PROPOSAL');
@@ -45,7 +55,9 @@ function plan(t, pages, section, actual) {
     const actions = batch.orders && commerceBatch(batch.orders,i,t.scenario==='owner-change');
     for (const lot of batch.lots || []) {
       assert(!stock.has(lot.id));
-      stock.set(lot.id, {...lot, issued: 0});
+      // A supplemental inspection can place the entire site lot on hold.
+      const hold = t.scenario === 'partial-conflict' && lot.id === 'L0';
+      stock.set(lot.id, {...lot, quality:hold ? 'hold' : lot.quality, issued: 0});
     }
     for (const r of batch.orders || batch.requests || batch.reservations) {
       const [id, decision, , quantity, access] = actual[i];
