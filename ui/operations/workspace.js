@@ -53,7 +53,7 @@ const workspace=(()=>{
   const art=nodes.map(([name,kind],i)=>{
    const on=resource()==='R'+(i+1);
    return '<g role="button" aria-pressed="'+on+'" aria-label="'+name+', '+counts[i]+' records" tabindex="0" transform="translate('+points[i].join(' ')+')">'+platform+window.machineArt(kind,'#fff')+
-   '<rect x="-82" y="33" width="164" height="47" rx="10" fill="'+(on?'#214235':'#191b1d')+'" stroke="'+(on?'#bcf4d5':'#555')+'"/><text y="52" text-anchor="middle">'+name+'</text><text y="70" text-anchor="middle" style="font-size:12px;fill:#c6d2ce">R'+(i+1)+' · '+fmt(counts[i])+' records</text></g>';
+   '<rect x="-82" y="33" width="164" height="47" rx="5" fill="'+(on?'#fafafa':'#101010')+'" stroke="'+(on?'#fff':'#646464')+'"/><text y="52" text-anchor="middle">'+name+'</text><text y="70" text-anchor="middle" style="font-size:12px;fill:#c6d2ce">R'+(i+1)+' · '+fmt(counts[i])+' records</text></g>';
   }).join('');
   el('map').innerHTML='<svg viewBox="'+(narrow?'0 0 370 535':'0 0 790 325')+'" aria-label="Illustrated resource network">'+lines+art+'</svg>';
   el('map').querySelectorAll('g[role=button]').forEach((g,i)=>{
@@ -83,7 +83,7 @@ const workspace=(()=>{
   const parts=[['Other resources',data.unrelated],['Closed',data.closed],['Already late',data.prelate],['On time',data.safe],['Newly late',data.affected]];
   if(result.sandbox)el('metrics').innerHTML=metric('Commitments',fmt(data.total))+metric('Newly late',fmt(data.affected))+metric('Customers',fmt(data.impacted.length))+metric('Proposed tasks',fmt(batch.tasks.length));
   el('analysis').innerHTML='<h2>'+f.incident+' · '+site()+' / '+resource()+'</h2><div class="numbers">'+metric('Newly late',fmt(data.affected))+metric('Customers',fmt(data.impacted.length))+metric('Exposure',money(data.exposure))+metric('Est. net benefit',money(plan.net))+'</div>'+
-   '<div class="segments">'+parts.map(([,v])=>'<i style="width:'+100*v/data.total+'%"></i>').join('')+'</div><div class="legend">'+parts.map(([k,v])=>k+' '+fmt(v)).join('　·　')+'</div>'+
+   delayCurve(scope,resource(),params.hours,data.affected)+'<div class="segments">'+parts.map(([,v])=>'<i style="width:'+100*v/data.total+'%"></i>').join('')+'</div><div class="legend">'+parts.map(([k,v])=>k+' '+fmt(v)).join('　·　')+'</div>'+
    '<p>'+fmt(plan.existing)+' with existing tickets · '+fmt(plan.eligible)+' eligible · '+fmt(batch.tasks.length)+' proposed tasks<br>'+f.owner+' · '+f.move+'<br>Verify later · '+f.proof+'</p>'+
    '<details><summary>Response economics and assumptions</summary><p>Expected loss '+money(plan.atRisk)+' → '+money(plan.remaining)+' after response.<br>'+money(plan.selectedExposure)+' selected exposure × '+params.risk+'% risk × '+params.recovery+'% recovery = '+money(plan.saved)+' retained.<br>Contribution '+money(plan.contribution)+' − cost '+money(plan.cost)+' = '+money(plan.net)+' net.<br>Without recovery the same batch would lose '+money(plan.cost)+'. '+(plan.selectedExposure*params.risk*params.margin?'Break-even recovery '+(plan.cost*1e6/(plan.selectedExposure*params.risk*params.margin)).toFixed(2)+'%.':'')+'</p></details>';
   el('approve').disabled=el('tasks').disabled=!batch.tasks.length;
@@ -173,6 +173,12 @@ const workspace=(()=>{
   el('tasks').onclick=()=>download('tasks',batch);
   el('affected').onclick=()=>download('affected',{incident:data.incident,synthetic:true,assumptions:params,resource:resource(),customers:data.impacted});
   el('rank').onchange=el('limit').onchange=publicData;
+  el('motion').hidden=reduceMotion.matches;
+  el('motion').onclick=()=>{
+   motion=!motion;map();graph();
+   el('motion').textContent=motion?'Pause':'Play';
+   el('motion').setAttribute('aria-label',motion?'Pause network motion':'Play network motion');
+  };
   el('wide').onclick=()=>wide(!el('mapDialog').open);
   el('mapDialog').oncancel=e=>{e.preventDefault();wide(false)};
   for(const name of Object.keys(views))el(name==='public'?'publicTab':name==='evidence'?'library':name).onclick=()=>show(name);

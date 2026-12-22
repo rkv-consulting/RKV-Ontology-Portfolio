@@ -1,7 +1,7 @@
 'use strict';
 const el=id=>document.getElementById(id),fmt=n=>n.toLocaleString('en-US');
 const label=s=>s.toLowerCase().replace(/[-_]/g,' ').replace(/^./,c=>c.toUpperCase());
-const motion=true,reduceMotion=matchMedia('(prefers-reduced-motion: reduce)');
+let motion=true;const reduceMotion=matchMedia('(prefers-reduced-motion: reduce)');
 const mobile=matchMedia('(max-width:740px)');
 const esc=s=>String(s).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;');
 let lastSelection=null;
@@ -90,10 +90,10 @@ function changeScope(){
   note('Original simulator · '+fmt(scope.length)+' commitments. Ask about customers, delays, proposed tasks or a commitment ID.');
   return;
  }
- el('metrics').innerHTML=['Records','Exceptions','Held','Stale'].map((k,i)=>'<div class="metric"><small>'+k+'</small><b>'+fmt(c[i])+'</b></div>').join('');
 
  el('conversation').replaceChildren();
- note(label(result.domain)+' · '+(el('site').value||'All sites')+'\n'+fmt(c[1])+' exceptions across '+fmt(c[0])+' records. Ask about a record, owner, hold or recovery.');
+ note(label(result.domain)+' · '+(el('site').value||'All sites')+'\n'+fmt(c[1])+' exceptions across '+fmt(c[0])+' records.');
+ renderTelemetry(scope,c);
 }
 function answer(q){
  const text=q.toLowerCase(),ids=text.match(/\b(?:s\d+r\d+|k\d{7})\b/g)||[];
