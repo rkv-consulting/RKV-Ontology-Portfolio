@@ -145,7 +145,52 @@ async function runCase(dir,meta){
  const job=open(dir,meta,'readback');
  try{return await job.check()}finally{job.close()}
 }
+async function runTrial(t){
+  assert(trials.includes(t),'unregistered case');
+  const start=performance.now(),dir=fs.mkdtempSync(path.join(require('node:os').tmpdir(),'rkv-shift-'));
+  const row={...t,revision,tree,generator,status:'BLOCKED',diagnostic:'FAIL',type:'independent-development-rehearsal'};
+  try{
+   const {actual,business,...check}=simulate(t,false,dir);
+   const readBusiness=require("./lab/business-ledger.cjs").save(dir,business);
+   Object.assign(row,check);
+   const sites=new Map();
+   for(const [id,decision] of actual){
+    const site=id.split('R')[0];
+    if(!sites.has(site)||id===check.focus)sites.set(site,id);
+   }
+   assert.equal(sites.size,t.sites);
+   row.siteChecks=[];
+   for(const [site,focus] of sites){
+    const folder=path.join(dir,site);
+    fs.mkdirSync(folder);
+    const outcome=require('./handoff.cjs')(folder,{t,focus});
+    row.siteChecks.push([site,focus,outcome]);
+    if(focus===check.focus)row.handoff=outcome;
+   }
+   assert.ok(row.handoff);
+
+   const {processShift}=require('./lab/exception-shift.cjs');
+   if(t.scenario!=='crash-after-send')processShift(dir,t,true);
+   row.review=await runCase(dir,{t,focus:check.focus,role:check.role,observed:hash([check.observed,check.focus,row.handoff])});
+   row.shift=processShift(dir,t,false,readback=>{
+    row.rowEvidence=require('./lab/row-evidence.cjs').pack(t,actual,readback);
+   });
+   assert.equal(row.shift.observed,row.shiftExpected);
+   assert.equal(row.shift.receipts+row.shift.holds+row.shift.stale,row.shift.exceptions);
+   row.business=readBusiness();
+   row.diagnostic='PASS';
+  }catch(e){row.error=String(e).slice(0,500);console.log('Failed',t.id,row.error)}
+  finally{fs.rmSync(dir,{force:true,recursive:true})}
+  row.elapsedMs=Math.round(performance.now()-start);row.peakRssKiB=process.resourceUsage().maxRSS;
+  return row;
+}
 async function main(){
+ if(process.argv[2]==='preview'){
+  const row=await runTrial(trials.find(t=>t.id===process.argv[3]));
+  assert.equal(row.diagnostic,'PASS');
+  process.stdout.write(JSON.stringify(row));
+  return;
+ }
  const [mode,part]=process.argv.slice(2);
  if(mode==='interrupt'){
   const meta=JSON.parse(fs.readFileSync(path.join(part,'case.json'),'utf8'));
@@ -213,41 +258,8 @@ async function main(){
  let done=0,fail=0;
  for(const [index,t] of trials.entries()){
   if(mode==='smoke'?t.records!==250||t.seed!==17:Math.floor(index/20)%2!==Number(part))continue;
-  const start=performance.now(),dir=fs.mkdtempSync(path.join(require('node:os').tmpdir(),'rkv-shift-'));
-  const row={...t,revision,tree,generator,status:'BLOCKED',diagnostic:'FAIL',type:'independent-development-rehearsal'};
-  try{
-   const {actual,business,...check}=simulate(t,false,dir);
-   const readBusiness=require("./lab/business-ledger.cjs").save(dir,business);
-   Object.assign(row,check);
-   const sites=new Map();
-   for(const [id,decision] of actual){
-    const site=id.split('R')[0];
-    if(!sites.has(site)||id===check.focus)sites.set(site,id);
-   }
-   assert.equal(sites.size,t.sites);
-   row.siteChecks=[];
-   for(const [site,focus] of sites){
-    const folder=path.join(dir,site);
-    fs.mkdirSync(folder);
-    const outcome=require('./handoff.cjs')(folder,{t,focus});
-    row.siteChecks.push([site,focus,outcome]);
-    if(focus===check.focus)row.handoff=outcome;
-   }
-   assert.ok(row.handoff);
-
-   const {processShift}=require('./lab/exception-shift.cjs');
-   if(t.scenario!=='crash-after-send')processShift(dir,t,true);
-   row.review=await runCase(dir,{t,focus:check.focus,role:check.role,observed:hash([check.observed,check.focus,row.handoff])});
-   row.shift=processShift(dir,t,false,readback=>{
-    row.rowEvidence=require('./lab/row-evidence.cjs').pack(t,actual,readback);
-   });
-   assert.equal(row.shift.observed,row.shiftExpected);
-   assert.equal(row.shift.receipts+row.shift.holds+row.shift.stale,row.shift.exceptions);
-   row.business=readBusiness();
-   row.diagnostic='PASS';
-  }catch(e){row.error=String(e).slice(0,500);console.log('Failed',t.id,row.error);fail++}
-  finally{fs.rmSync(dir,{force:true,recursive:true})}
-  row.elapsedMs=Math.round(performance.now()-start);row.peakRssKiB=process.resourceUsage().maxRSS;
+  const row=await runTrial(t);
+  if(row.diagnostic!=='PASS')fail++;
   lines.push(JSON.stringify(row)+'\n');done++;
   if(done%20===0)console.log(mode,part,t.domain,t.records,done,'processed',fail,'failed');
  }

@@ -2,6 +2,10 @@
 
 A forward deployed engineering project for investigating delays, identifying affected customers and verifying internal tasks. The examples are fictional. No live accounts, messages, refunds or dispatches are connected.
 
+## Interactive simulations
+
+Run `node rehearsal/preview.cjs` with Node 24 and visit http://127.0.0.1:4174/ to replay any of the 240 synthetic cases. [Scope and reference data](rehearsal/PREVIEW.md).
+
 ## December engineering review
 
 [What works and what still blocks a pilot](docs/ENTERPRISE-REVIEW.md) · [Run four synthetic shifts](docs/OPERATOR-TRIALS.md) · [Compare five projects](research/phase2-comparators.md) · [Action disputes](docs/ACTION-AUDIT.md) · [Restore PostgreSQL](docs/POSTGRES-TRIAL.md) · [Incremental updates](docs/VOLUME.md)

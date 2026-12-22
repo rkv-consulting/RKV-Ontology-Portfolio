@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Simulations · RKV Operations</title><link rel="icon" href="mark.svg"><link rel="stylesheet" href="type.css">
+<style>
+*{box-sizing:border-box}body{margin:0;background:#101112;color:#f6f5f0;font:16px/1.45 Inter,system-ui,sans-serif}
+nav,header,footer,.line,.tools{display:flex;align-items:center;justify-content:space-between;gap:16px}
+nav{padding:17px 5%;border-bottom:1px solid #323334}a{color:inherit;text-decoration:none}nav img{vertical-align:middle;width:43px;margin-right:14px}
+small,label,footer,nav,.muted{color:#b7bab9;font-size:14px}nav strong{color:white}
+main{width:min(90%,1260px);margin:32px auto}header{align-items:end}h1{font-size:clamp(32px,4vw,62px);margin:6px 0;letter-spacing:-.055em;line-height:1.1}h2{font-size:23px;letter-spacing:-.03em;margin:0 0 12px}
+.accent,.eyebrow{color:#bbefc9}.eyebrow{font-size:13px;letter-spacing:.14em;text-transform:uppercase;font-weight:600}
+button,select{font:inherit;background:#232526;color:inherit;border:1px solid #383b3b;padding:11px 16px;border-radius:9px;cursor:pointer}button:hover,select:hover{border-color:#bbefc9}
+button:disabled{opacity:.45;cursor:default}button.primary{background:#bbefc9;color:#112b1c;font-weight:650}select{max-width:100%;width:100%}
+.tools{margin:25px 0;display:grid;grid-template-columns:1fr auto auto auto}
+section{background:#1a1b1d;border:1px solid #313334;border-radius:16px;padding:28px;min-height:325px}
+.grid{display:grid;grid-template-columns:1.1fr 1fr;gap:42px}article{min-width:0}p{margin:8px 0;color:#c3c6c5;max-width:54ch}
+.big{font-size:clamp(42px,5vw,70px);font-weight:550;letter-spacing:-.05em;margin:4px 0}
+.line{padding:10px 0;border-bottom:1px solid #343638;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+.track{height:7px;border-radius:6px;background:#333736;overflow:hidden;margin-top:5px}.track i{display:block;height:100%;background:#bbefc9}
+.row{margin:12px 0}.row .line{padding:0;border:0}.line b{text-align:right}
+footer{margin-top:20px;flex-wrap:wrap}#msg{margin-top:18px}#tabs{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:20px}
+#tabs button{background:none;border:none;color:#aaa;padding:7px 12px;border-radius:0}#tabs [aria-pressed=true]{color:#bbefc9;border-bottom:2px solid}
+[hidden]{display:none!important}details{margin-top:24px}pre{white-space:pre-wrap;overflow-wrap:anywhere}
+@media(max-width:760px){header,nav{flex-wrap:wrap}.grid{grid-template-columns:1fr;gap:22px}.tools{grid-template-columns:1fr 1fr 1fr;gap:6px}select{grid-column:1/-1}button{padding:10px 6px}section{padding:18px}main{margin:20px auto}nav{font-size:12px}#tabs button{font-size:14px;padding:6px}}
+</style></head><body>
+<nav><a href="index.html"><img src="mark.svg" alt="RKV"><strong>Operations</strong>　 /　 Simulations</a><span>Synthetic workspace　 ·　 Read only</span></nav>
+<main><header><div><div class="eyebrow" id="domain">Simulation library</div><h1 id="title">Loading cases…</h1></div><div id="counter"></div></header>
+<div class="tools"><select aria-label="Select simulation" id="pick"></select><button id="prev">Previous</button><button id="next">Next</button><button class="primary" id="run" disabled>Run case</button></div>
+<div id="tabs"><button aria-pressed="true">Brief</button><button disabled>Decisions</button><button disabled>Readback</button></div>
+<section id="panel"></section><div id="msg" role="status"></div>
+<footer><span>RKV Ontology　 /　 Diagnostic replay</span><span>Reference e8493d1　 ·　 Formal acceptance deferred</span></footer>
+<details hidden><summary>Inspect site checks and evidence</summary><pre></pre></details></main><script src="runs.js"></script></body></html>
