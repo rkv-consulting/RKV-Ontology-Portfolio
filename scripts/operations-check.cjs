@@ -84,10 +84,16 @@ async function check(){
   assert.equal(await p.textContent('#details b'),'S1R0');
   const siteTotals=await p.textContent('#metrics');
   await p.fill('#search','S1R5*');
-  assert.ok(await p.locator('#rows button').count()>1);
+  // S1 contains ordinals divisible by 50 in this 100,000-row fixture.
+  const expected=Array.from({length:2000},(_,i)=>'S1R'+50*i).filter(id=>id.startsWith('S1R5'));
+  assert.ok(expected.length>20);
+  const pageIds=()=>p.locator('#rows button').allTextContents();
+  assert.deepEqual(await pageIds(),expected.slice(0,20));
   assert.equal(await p.textContent('#metrics'),siteTotals);
+  assert.equal(await p.isEnabled('#next'),true);
   await p.click('#next');
-  assert.match(await p.textContent('#details b'),/^S1R5/);
+  assert.deepEqual(await pageIds(),expected.slice(20,40));
+  assert.equal(await p.textContent('#details b'),expected[20]);
   await p.fill('#search','');
   assert.equal(await p.textContent('#details b'),'S1R0');
   const button=p.locator('#rows button').nth(3);
