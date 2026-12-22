@@ -13,11 +13,21 @@ verify = audit['verify']
 def reject(row, reason, mutate):
     bad = copy.deepcopy(row)
     mutate(bad)
+    if reason=='decision or receipt':
+        # Locate the first changed decoded tuple independently of the verifier.
+        def decoded(item):
+            ev = item['rowEvidence']
+            raw = zlib.decompress(base64.b64decode(ev['codes']))
+            for offset in range(0,len(raw),2):
+                yield ev['dictionary'][int.from_bytes(raw[offset:offset+2],'little')]
+        first = next((i for i,(a,b) in enumerate(zip(decoded(row),decoded(bad))) if a!=b),None)
+        if first is None:
+            raise AssertionError('mutation did not change a tuple')
+        reason = f"{row['id']} row {first} decision or receipt"
     try:
         verify(bad)
     except ValueError as exc:
-        if str(exc)==reason or (reason=='decision or receipt' and str(exc).startswith(row['id']+' row ')
-                                and str(exc).endswith(' '+reason)):
+        if str(exc)==reason:
             return
         raise AssertionError(f'expected {reason}, got {exc}') from exc
     raise AssertionError('corrupt evidence accepted')
@@ -45,6 +55,18 @@ def swap(row):
             ev['codes'] = base64.b64encode(zlib.compress(raw)).decode()
             return
     raise AssertionError('no distinct codes')
+
+
+def wrong_site(row):
+    ordinal = int(row['siteChecks'][0][1].split('R')[1])
+    row['siteChecks'][0][1] = row['siteChecks'][0][0]+'R'+str((ordinal+row['sites'])%row['records'])
+
+
+def missing_middle(row):
+    ev = row['business']
+    stream = zlib.decompress(base64.b64decode(ev['codes']))
+    mid = 2*(row['records']//2)
+    ev['codes'] = base64.b64encode(zlib.compress(stream[:mid]+stream[mid+2:])).decode()
 
 
 def controls(rows):
@@ -80,7 +102,12 @@ def controls(rows):
         reject(r,'handoff outcome',lambda x:x.update(handoff='UNVERIFIED'))
         reject(r,'decision counts',lambda x:x.update(counts={}))
         reject(r,'wrong review focus',lambda x:x.update(focus='S0R999999'))
-        count += 20
+        reject(r,'diagnostic type',lambda x:x.update(type='accepted'))
+        reject(r,'business coverage',missing_middle)
+        reject(r,'business codes',lambda x:x['business']['dictionary'].append(['UNUSED',0,1]))
+        reject(r,'unknown or unused code',lambda x:x['rowEvidence']['dictionary'].append(['UNUSED']))
+        reject(r,'wrong site probe',wrong_site)
+        count += 25
         if len(r['business']['dictionary'])>1:
             reject(r,'business proposal',lambda x:exchange(x['business']))
             count += 1
@@ -90,7 +117,8 @@ def controls(rows):
         if r['shift']['exceptions']:
             reject(r,'decision or receipt',lambda x:next(t for t in x['rowEvidence']['dictionary'] if len(t)>4).__setitem__(4,'other-site'))
             reject(r,'decision or receipt',lambda x:next(t for t in x['rowEvidence']['dictionary'] if len(t)>4).__setitem__(5,'FORGED'))
-            count += 2
+            reject(r,'decision or receipt',lambda x:next(t for t in x['rowEvidence']['dictionary'] if len(t)>4).__setitem__(6,-1))
+            count += 3
     return count
 
 

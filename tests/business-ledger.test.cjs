@@ -39,7 +39,7 @@ test('failed lots cannot be picked even with an upstream reservation',()=>{
 test('receipt readback rejects duplicates and reordering',()=>{
   const rows = [['S0R0','REVIEW'],['S0R1','REVIEW']];
   const a=['S0R0','duty','HELD',0], b=['S0R1','duty','HELD',0];
-  for(const receipts of [[a,a],[b,a]]) {
+  for(const receipts of [[a,a],[b,a],[a,b,['S0R2','duty','HELD',0]]]) {
     assert.throws(()=>pack({seed:1,records:2,sites:1},rows,receipts),/unmatched or reordered/);
   }
 });
@@ -53,4 +53,40 @@ test('durable publication resists interrupted writes and duplicate saves',t=>{
   assert.deepEqual(read(),{codes:'abc'});
   fs.writeFileSync(path.join(dir,'business.json'),'{');
   assert.throws(read,/changed on disk/);
+});
+
+for (const operation of ['unlinkSync','fsyncSync']) {
+  test('confirm publication after '+operation+' fails without replacing evidence',t=>{
+    const dir=fs.mkdtempSync(path.join(require('node:os').tmpdir(),'rkv-publication-'));
+    t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+    const file=path.join(dir,'business.json');
+    const original=fs[operation];
+    const fault=t.mock.method(fs,operation,(arg)=>{
+      if(fs.existsSync(file)) throw Error('simulated post-link failure');
+      return original(arg);
+    });
+    const evidence={codes:'abc'};
+    assert.throws(()=>save(dir,evidence),{code:'PUBLICATION_UNCONFIRMED',path:file});
+    fault.mock.restore();
+    const inode=fs.statSync(file).ino;
+    assert.throws(()=>save(dir,{codes:'different'}),{code:'EEXIST'});
+    assert.deepEqual(save(dir,evidence)(),evidence);
+    assert.equal(fs.statSync(file).ino,inode);
+  });
+}
+
+test('shift includes exact travel boundaries and rejects one minute beyond',()=>{
+  const {fitsShift}=require('../lab/business-ledger.cjs');
+  assert.deepEqual([4,5,445,446].map(fitsShift),[false,true,true,false]);
+});
+
+test('retained reports accept identical retries and refuse partial replacement',t=>{
+  const {publish}=require('../lab/business-ledger.cjs');
+  const dir=fs.mkdtempSync(path.join(require('node:os').tmpdir(),'rkv-report-'));
+  t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const file=path.join(dir,'allcases-summary.json');
+  publish(file,'{}');
+  publish(file,'{}');
+  assert.throws(()=>publish(file,'{'),{code:'EEXIST'});
+  assert.equal(fs.readFileSync(file,'utf8'),'{}');
 });

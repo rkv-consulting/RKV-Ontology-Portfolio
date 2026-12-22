@@ -29,13 +29,17 @@ function commerceBatch(orders, offset, transfer) {
     const result = require('./order-ownership.cjs').assessOrders(input);
     assert.equal(result.status,'READY');
     if (transfer) {
-      const stale = {...input.orders[0],customer:'A'+input.orders[0].customer.slice(1)};
-      const previous = require('./order-ownership.cjs').assessOrders({
-        ...input, orders:[stale,...input.orders.slice(1)],
-        accounts:[{...input.accounts[0],customer:stale.customer},...input.accounts.slice(1)],
-        manifest:{...input.manifest,accounts:[stale.customer,...input.manifest.accounts.slice(1)]}
+      // Isolate every order so the first mismatch cannot mask later ones.
+      input.orders.forEach((order,j)=>{
+        const customer = 'A'+order.customer.slice(1);
+        const previous = require('./order-ownership.cjs').assessOrders({
+          at:input.at, orders:[{...order,customer}],
+          accounts:[{...input.accounts[j],customer}],
+          bindings:input.bindings.slice(2*j,2*j+2),
+          manifest:{tenant:'demo',commitments:[order.id],accounts:[customer]}
+        });
+        assert.equal(previous.reason,'OWNER_MISMATCH');
       });
-      assert.equal(previous.reason,'OWNER_MISMATCH');
     }
     for (const group of [...result.holds,...result.reviews]) {
       assert.equal(group.orderIds.length,1);
@@ -43,6 +47,10 @@ function commerceBatch(orders, offset, transfer) {
     }
   }
   return actions;
+}
+
+function fitsShift(start) {
+  return Number.isSafeInteger(start) && start >= 5 && start + 35 <= 480;
 }
 
 function plan(t, pages, section, actual) {
@@ -82,7 +90,7 @@ function plan(t, pages, section, actual) {
         const start = Math.floor(i / t.sites) * 30;
         if (decision !== 'BOOKED') action = 'NO_DISPATCH';
         else if (i % 13 === 0) action = 'SKILL_HOLD';
-        else if (start < 5 || start + 35 > 480) action = 'SHIFT_LIMIT';
+        else if (!fitsShift(start)) action = 'SHIFT_LIMIT';
         else if (start - 5 < (calendars.get(site) ?? -Infinity)) action = 'OVERLAP';
         else {
           action = 'SIMULATED_VISIT';
@@ -121,19 +129,39 @@ function plan(t, pages, section, actual) {
   return {dictionary,codes:deflateSync(bytes).toString('base64'),sha256:digest.digest('hex')};
 }
 
+function publish(file, bytes) {
+  const dir = path.dirname(file);
+  const temporary = path.join(dir,'business-'+require('node:crypto').randomUUID()+'.tmp');
+  let linked = false;
+  try {
+    fs.writeFileSync(temporary,bytes,{flag:'wx',flush:true});
+    try {
+      // Never replace an earlier result. A retry can only confirm identical data.
+      fs.linkSync(temporary,file);
+      linked = true;
+    } catch (error) {
+      if (error.code !== 'EEXIST' || !fs.lstatSync(file).isFile()
+          || fs.readFileSync(file,'utf8') !== bytes) throw error;
+      linked = true;
+    } finally {
+      fs.unlinkSync(temporary);
+    }
+    const fd = fs.openSync(dir,'r');
+    try { fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
+  } catch (cause) {
+    if (!linked) throw cause;
+    const error = new Error('Evidence exists but durability is unconfirmed', {cause});
+    error.code = 'PUBLICATION_UNCONFIRMED';
+    error.path = file;
+    throw error;
+  }
+  assert.ok(fs.readFileSync(file,'utf8')===bytes,'publication readback mismatch');
+}
+
 function save(dir, evidence) {
   const file = path.join(dir,'business.json');
-  const temporary = path.join(dir,'business-'+require('node:crypto').randomUUID()+'.tmp');
   const bytes = JSON.stringify(evidence);
-  fs.writeFileSync(temporary,bytes,{flag:'wx',flush:true});
-  try {
-    // Publish a complete file without overwriting an earlier result.
-    fs.linkSync(temporary,file);
-  } finally {
-    fs.unlinkSync(temporary);
-  }
-  const fd = fs.openSync(dir,'r');
-  try { fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
+  publish(file,bytes);
   return () => {
     const persisted = fs.readFileSync(file,'utf8');
     assert.ok(persisted === bytes,'business evidence changed on disk');
@@ -142,4 +170,4 @@ function save(dir, evidence) {
     return restored;
   };
 }
-module.exports = {plan,save};
+module.exports = {plan,save,publish,fitsShift};

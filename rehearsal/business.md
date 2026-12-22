@@ -30,3 +30,10 @@ consistent account manifest and must fail against the current binding.
 The owner version field alone is a scenario label. Other domains do not use
 commerce bindings. The comparison regenerates inputs and validates both runs
 before mutating their common facts and recording the count in the summary.
+
+Each eligible commerce transfer is challenged separately. Exact retries of
+an already published summary must match its bytes. Run each new campaign in
+a fresh checkout. Shards are published only after all their cases finish.
+A post-link cleanup or directory sync failure reports PUBLICATION_UNCONFIRMED.
+Preserve the target and verify the bytes before retrying. A conflicting target
+is never replaced. A truncated or missing report cannot count as a run.

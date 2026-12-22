@@ -7,13 +7,14 @@ function candidateRevision() {
  if(!fs.existsSync(path.join(__dirname,'.git')))return null;
  const git=(...args)=>spawnSync('git',args,{cwd:__dirname,encoding:'utf8'});
  const extra=git('ls-files','--others','-z');
- if(extra.status!==0 || extra.stdout.split('\0').some(name=>name && !/^allcases-(?:one|two)[01]\.jsonl$/.test(name)))return null;
+ if(extra.status!==0 || extra.stdout.split('\0').some(name=>name && !(process.argv[2]==='compare' && name==='allcases-summary.json') && !/^allcases-(?:one|two)[01]\.jsonl$/.test(name)))return null;
  const head=git('rev-parse','--verify','HEAD');
  if(head.status!==0 || git('diff','--quiet','HEAD','--').status!==0)return null;
  assert.match(head.stdout.trim(),/^[0-9a-f]{40}$/);
  return head.stdout.trim();
 }
 const revision=candidateRevision();
+const {publish}=require('./lab/business-ledger.cjs');
 const hash=x=>crypto.createHash('sha256').update(JSON.stringify(x)).digest('hex');
 const fingerprintFiles=['rehearsal/test-row-audit.py','lab/business-ledger.cjs','lab/row-evidence.cjs','lab/ownership.cjs','rehearsal/audit-rows.py','team/trials.cjs','lab/queue.cjs','lab/destination.cjs','lab/work-queues.cjs','lab/exception-shift.cjs','expected-shift.cjs','reference.cjs','handoff.cjs','lab/shift-capacity.cjs','lab/order-ownership.cjs','lab/lot-reservations.cjs','lab/urgent-review.cjs','lab/property-handoff.cjs'];
 const tree=revision?spawnSync('git',['rev-parse','HEAD^{tree}'],{cwd:__dirname,encoding:'utf8'}).stdout.trim():null;
@@ -178,18 +179,19 @@ async function main(){
   assert.equal(proof.tree,tree);
   assert.equal(proof.generator,generator);
   assert.equal(proof.cases,240);
-  // 26 fixed controls per case, plus stream permutations and receipt mutations.
-  const required = results.reduce((n,r)=>n+26+Number(r.business.dictionary.length>1)
-    +Number(r.rowEvidence.dictionary.length>1)+(r.shift.exceptions?2:0),0);
+  // 31 fixed controls per case, plus stream permutations and receipt mutations.
+  const required = results.reduce((n,r)=>n+31+Number(r.business.dictionary.length>1)
+    +Number(r.rowEvidence.dictionary.length>1)+(r.shift.exceptions?3:0),0);
   assert.equal(proof.rejected,required,'incomplete negative controls');
   summary.controls=proof;
+  publish(path.join(__dirname,'allcases-summary.json'),JSON.stringify(summary,null,2));
   console.log(JSON.stringify(summary));
-  fs.writeFileSync(path.join(__dirname,'allcases-summary.json'),JSON.stringify(summary,null,2),{flag:'wx'});
   return;
  }
  assert(['one','two','smoke'].includes(mode));assert(['0','1'].includes(part));
  const out=path.join(__dirname,'allcases-'+mode+part+'.jsonl');
- fs.writeFileSync(out,'',{flag:'wx'});
+ assert(!fs.existsSync(out),'output shard already exists');
+ const lines=[];
  for(const domain of Object.keys(names))assert.throws(()=>simulate(trials.find(t=>t.domain===domain),true),/Mismatch/);
  let done=0,fail=0;
  for(const [index,t] of trials.entries()){
@@ -229,9 +231,10 @@ async function main(){
   }catch(e){row.error=String(e).slice(0,500);console.log('Failed',t.id,row.error);fail++}
   finally{fs.rmSync(dir,{force:true,recursive:true})}
   row.elapsedMs=Math.round(performance.now()-start);row.peakRssKiB=process.resourceUsage().maxRSS;
-  fs.appendFileSync(out,JSON.stringify(row)+'\n');done++;
+  lines.push(JSON.stringify(row)+'\n');done++;
   if(done%20===0)console.log(mode,part,t.domain,t.records,done,'processed',fail,'failed');
  }
+ publish(out,lines.join(''));
  if(fail)process.exitCode=1
 }
 if(require.main===module)main().catch(e=>{console.error(e);process.exitCode=1});
