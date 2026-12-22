@@ -45,7 +45,13 @@ function server(){
   if(req.method==='GET'){
    if(req.url==='/cases')return send(200,JSON.stringify(trials));
    const route=req.url.split('?')[0];
-   if(route==='/impact.html')return send(200,fs.readFileSync(path.join(__dirname,'../demo/RKV-Ontology.html')),mime.html);
+   if(route==='/impact-core.js')return send(200,fs.readFileSync(path.join(__dirname,'../demo/core.js')),mime.js);
+   if(route==='/public-samples')return send(200,JSON.stringify({
+    carriers:require('../demo/lab.cjs').dot(),flights:require('../demo/records.cjs').load()
+   }));
+   if(route==='/impact.html'||route==='/sample.html'){
+    res.writeHead(302,{Location:route==='/impact.html'?'/#impact':'/#network'});return res.end();
+   }
    const file=route==='/'?'index.html':route.slice(1);
    const match=/^[a-z0-9-]+\.(html|css|svg|js)$/.exec(file);
    if(!match||!fs.existsSync(path.join(root,file)))return send(404,'{}');

@@ -27,7 +27,8 @@ function decode(r){
  return decoded;
 }
 function describe(r){
- return r.id+' · '+label(r.action)+' · '+label(r.reason)+' · '+(r.owner||'No exception owner')+' · '+(r.state?label(r.state):'No exception receipt');
+ if(result.sandbox)return r.id+' · '+r.customer+' · '+r.resource+' · '+label(r.action)+' · Planned '+r.commitment.planned+'h · Due '+r.commitment.due+'h';
+ return r.id+' · '+r.customer+' · '+r.resource+' · '+label(r.action)+' · '+label(r.reason)+' · '+(r.owner||'No exception owner')+' · '+(r.state?label(r.state):'No exception receipt');
 }
 function graph(){
  if(!result||!focusRow)return;
@@ -51,13 +52,13 @@ function graph(){
  });
 }
 function table(){
- el('rows').innerHTML=filtered.slice(offset,offset+20).map(r=>'<tr class="'+(focusRow===r?'chosen':'')+'"><td><button aria-pressed="'+(focusRow===r)+'">'+r.id+'</button></td><td>'+label(r.action)+'</td><td>'+label(r.reason)+'</td><td>'+esc(r.owner||'—')+'</td><td>'+label(r.state||'—')+'</td></tr>').join('');
+ el('rows').innerHTML=filtered.slice(offset,offset+20).map(r=>'<tr class="'+(focusRow===r?'chosen':'')+'"><td><button aria-pressed="'+(focusRow===r)+'">'+r.id+'</button></td><td>'+r.customer+'</td><td>'+r.resource+'</td><td>'+label(r.action)+'</td><td>'+label(r.reason)+'</td><td>'+esc(r.owner||'—')+'</td><td>'+label(r.state||'—')+'</td></tr>').join('');
  el('rows').querySelectorAll('button').forEach((b,j)=>b.onclick=()=>selectRow(filtered[offset+j]));
  el('range').textContent=filtered.length?(offset+1)+'–'+Math.min(offset+20,filtered.length)+' of '+fmt(filtered.length):'No matching records';
  el('prev').disabled=!offset;el('next').disabled=offset+20>=filtered.length;
 }
 function selectRow(r){
- focusRow=r;graph();
+ focusRow=r;showView('trace');graph();
  el('rows').querySelectorAll('tr').forEach((tr,j)=>{
   const chosen=filtered[offset+j]===r;
   tr.classList.toggle('chosen',chosen);
@@ -66,8 +67,8 @@ function selectRow(r){
 }
 function filter(){
  const f=el('filter').value,q=el('search').value.trim().toUpperCase();
- const exact=/^S\d+R\d+$/.test(q);
- filtered=scope.filter(r=>(f==='All'||r.action===f)&&(exact?r.id===q:r.id.includes(q)));
+ const exact=/^(S\d+R\d+|K\d{7})$/.test(q);
+ filtered=scope.filter(r=>(el('only').getAttribute('aria-pressed')!=='true'||r.resource===el('resource').value)&&(f==='All'||r.action===f)&&(exact?r.id===q:r.id.includes(q)));
  if(focusRow)lastSelection=focusRow;
  const retained=filtered.indexOf(lastSelection);
  offset=retained<0?0:Math.floor(retained/20)*20;
@@ -80,24 +81,33 @@ function counts(){
 function changeScope(){
  scope=records.filter(r=>!el('site').value||r.site===el('site').value);
  el('filter').replaceChildren(new Option('All decisions','All'),...Array.from(new Set(scope.map(r=>r.action)),a=>new Option(label(a),a)));
- el('search').value='';
+ el('search').value='';el('only').setAttribute('aria-pressed','false');
  focusRow=scope.find(r=>r.id===result.focus)||scope.find(r=>r.state)||scope[0];filter();
+ workspace.scopeChanged();
  const c=counts();
+ if(result.sandbox){
+  el('conversation').replaceChildren();
+  note('Original simulator · '+fmt(scope.length)+' commitments. Ask about customers, delays, proposed tasks or a commitment ID.');
+  return;
+ }
  el('metrics').innerHTML=['Records','Exceptions','Held','Stale'].map((k,i)=>'<div class="metric"><small>'+k+'</small><b>'+fmt(c[i])+'</b></div>').join('');
 
  el('conversation').replaceChildren();
  note(label(result.domain)+' · '+(el('site').value||'All sites')+'\n'+fmt(c[1])+' exceptions across '+fmt(c[0])+' records. Ask about a record, owner, hold or recovery.');
 }
 function answer(q){
- const text=q.toLowerCase(),ids=text.match(/\bs\d+r\d+\b/g)||[];
+ const text=q.toLowerCase(),ids=text.match(/\b(?:s\d+r\d+|k\d{7})\b/g)||[];
  if(!/^(can you explain|could you explain|please explain|why|when|where|what|who|how|explain|show|did|was|is|has)\b/.test(text)&&/\b(send|approve|release|delete|write|dispatch|assign|cancel|transfer)\b/.test(text))return 'Read only. I cannot change, approve or dispatch work.';
+ if(workspace.active==='public')return workspace.publicAnswer(text);
  if(ids.length>1)return 'Ask about one record at a time.';
  if(ids.length){
   const row=scope.find(r=>r.id===ids[0].toUpperCase());
   if(!row)return 'That record is outside this case or site. Check the ID.';
-  el('filter').value='All';el('search').value=row.id;filter();return describe(row);
+  el('filter').value='All';el('search').value=row.id;el('only').setAttribute('aria-pressed','false');filter();showView('trace');return describe(row)+' · '+(row.commitment.state==='open'?'Planned '+row.commitment.planned+'h, due '+row.commitment.due+'h.':label(row.commitment.state)+'.');
  }
  if(/\bs\d+\b|\b\w+-\d+\b/.test(text))return 'Use the site selector or enter a full record ID such as '+scope[0].id+'.';
+ const impactReply=workspace.answer(text);if(impactReply)return impactReply;
+ if(result.sandbox&&/receipt|recover|crash|backup|attempt|handoff|exception|stale|held|holds?/.test(text))return 'This sandbox has no shift ledger. Choose a registered case for ledger evidence.';
  if(/receipt/.test(text))return (el('site').value||'All sites')+' · '+fmt(scope.filter(r=>r.state==='REVIEWED').length)+' internal receipts.';
  if(/recover|crash|backup|attempt|handoff/.test(text)){
   if(el('site').value)return 'Choose All sites for whole-case recovery and handoff evidence.';
@@ -133,20 +143,28 @@ async function loadCase(){
  result=focusRow=lastSelection=null;scope=filtered=records=[];
  expand(false);el('workspace').hidden=true;el('conversation').replaceChildren();el('prompt').value='';
  el('state').textContent='Running the shift and checking the reference…';
- el('library').href='runs.html?case='+i;history.replaceState(null,'','?case='+i);
+ history.replaceState(null,'','?case='+i+location.hash);
  try{
+  if(t.sandbox){
+   result=t;workspace.bind(t,records);
+   el('site').replaceChildren(new Option('All resources',''));
+   el('workspace').hidden=false;changeScope();showView('impact');
+   el('state').textContent='Original simulator · Seed 42 · Synthetic sandbox only · No shift verification';
+   return;
+  }
   const r=await get('/run/'+i,'POST');
   if(r.domain!==t.domain||r.id!==t.id||r.status!=='BLOCKED'||r.diagnostic!=='PASS'||r.records!==t.records||r.sites!==t.sites||r.seed!==t.seed)throw Error();
-  records=decode(r);result=r;
+  records=decode(r);result=r;workspace.bind(r,records);
   el('site').replaceChildren(new Option('All sites',''),...Array.from({length:r.sites},(_,j)=>new Option('S'+j)));
-  el('workspace').hidden=false;changeScope();document.querySelector('main').scrollTop=0;
+  el('workspace').hidden=false;changeScope();showView(workspace.active);document.querySelector('main').scrollTop=0;
   el('state').innerHTML='<strong>Reference matched</strong>　·　Synthetic shift　·　'+r.sites+' site(s)　·　Formal acceptance deferred';
  }catch{
   result=null;el('workspace').hidden=true;el('state').textContent='Evidence unavailable. Retry this case. No sample data substituted.';
  }finally{el('choose').disabled=el('refresh').disabled=false}
 }
 el('refresh').onclick=el('choose').onchange=loadCase;
-el('site').onchange=changeScope;el('filter').onchange=el('search').oninput=filter;
+el('only').onclick=()=>{el('only').setAttribute('aria-pressed',String(el('only').getAttribute('aria-pressed')!=='true'));filter()};
+el('site').onchange=()=>{changeScope();showView(workspace.active)};el('filter').onchange=el('search').oninput=filter;
 function pageBy(step){
  offset+=step;focusRow=filtered[offset];table();graph();
  if(el(step>0?'next':'prev').disabled)el('rows').querySelector('button')?.focus();
@@ -159,7 +177,7 @@ function expand(on){
   overlay.append(el('graph'));el('expand').textContent='Exit overlay';
   overlay.showModal();el('expand').focus();
  }else{
-  overlay.close();el('metrics').after(el('graph'));el('expand').textContent='Full overlay';el('expand').focus({preventScroll:true});
+  overlay.close();el('panels').append(el('graph'));el('expand').textContent='Full overlay';el('expand').focus({preventScroll:true});
  }
 }
 el('expand').onclick=()=>expand(!overlay.open);
@@ -173,12 +191,20 @@ el('ask').onsubmit=e=>{
  note(q,true);note(result?answer(q):'No verified case available.');el('prompt').value='';
 };
 el('prompt').onkeydown=e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();el('ask').requestSubmit()}};
-for(const q of ['Explain selected record','Decision breakdown','Check recovery']){
+for(const q of ['Customer impact','Net benefit','Explain selected record','Decision breakdown','Check recovery']){
  const b=document.createElement('button');b.textContent=q;b.onclick=()=>{el('prompt').value=q;el('ask').requestSubmit()};el('suggestions').append(b);
 }
+workspace.init();
 get('/cases').then(data=>{
  if(data.length!==240)throw Error();cases=data;
  for(const t of data)el('choose').add(new Option(label(t.domain)+' · '+fmt(t.records)+' · '+label(t.scenario)+' · '+t.seed,t.id));
+ const group=document.createElement('optgroup');group.label='Original simulator · No verification';
+ for(const size of [250,10000,100000,1000000]){
+  const id='sandbox/'+size;
+  cases.push({id,domain:'commerce',records:size,seed:42,sandbox:true});
+  group.append(new Option('Simulator · '+fmt(size)+' commitments',id));
+ }
+ el('choose').append(group);
  const n=Number(new URLSearchParams(location.search).get('case')||0);
  el('choose').selectedIndex=Number.isInteger(n)&&cases[n]?n:0;return loadCase();
 }).catch(()=>{el('state').textContent='Library unavailable. Start node rehearsal/preview.cjs and reload.';el('refresh').disabled=true});

@@ -1,6 +1,14 @@
 # RKV Operations
 
-For the connected dashboard follow [the local replay instructions](../../rehearsal/PREVIEW.md). The original independent example below now lives at `sample.html`.
+Run `node rehearsal/preview.cjs` from the repository root with Node 24. Open http://127.0.0.1:4174/ and select a shift. Network, Record trace, Simulator, Shift evidence and Copilot share one workspace. Legacy sample and impact links now return to this dashboard.
+
+Select a facility to model an interruption. Use **Model response** to change assumptions. Expand a customer and pick a commitment to see the same record in the work queue. Use **Only R1** (or the current resource) to narrow the table. Site selection limits the simulator and Copilot. Queue search and decision filters do not narrow the aggregate analysis.
+
+The customer simulator uses the original Impact engine. Shift rows retain verified identities and decisions. Customer, resource, status of the commitment, dates and price are seeded what-if fields attached in shift order, independent of the verified ledger. Resource connections are illustrative. The property profile borrows the professional services assumptions. Changing a profile reassigns the modeled attributes. Changing the model or site clears the in-memory approval rehearsal. There is no external delivery.
+
+Choose an Original simulator preset at the bottom of the case list to explore the seed-42 examples at 250, 10,000, 100,000 or one million commitments. These presets have no verified shift ledger. The aviation reference tab queries separate public samples. Copilot uses local deterministic queries and never calls a paid API.
+
+The following notes describe the archived sample design only. Its original files remain in the repository.
 
 A standalone, synthetic candidate for the [shift interface](../../team/CYCLE03.md) in phase 4. The runtime files match the owner-private [RKV Operations](https://rkv-operations-desk-7v2.longazure2048.chatgpt.site) deployment at Site revision `884f8b408ebf76f99aceefa1356ac80354aa5481`. The copies deploy separately.
 

@@ -28,3 +28,21 @@ aside{width:clamp(320px,26vw,425px);background:#151618;border-left:1px solid var
 
 #overlay{padding:0;border:none;width:100vw;max-width:none;height:100dvh;max-height:none;background:#191a1c;color:inherit}
 #overlay::backdrop{background:#101112}
+.viewbar{margin-top:18px;gap:6px}.viewbar [aria-pressed=true],#model,#approve{background:var(--mint);color:#11251b}
+#site{margin-left:auto}#map{background:radial-gradient(#38393b 1px,transparent 1px) center/18px 18px;margin:12px -10px}
+#map svg{display:block;width:100%;max-height:380px}#map text{font-size:14px}
+#resourceSummary,.exports,.numbers,.segments{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+#resourceSummary{justify-content:space-between}.numbers{margin:14px 0}.numbers .metric{flex:1;background:#212325}.numbers b{font-size:20px}
+#assumptions{display:grid;grid-template-columns:repeat(auto-fit,minmax(105px,1fr));margin-bottom:20px}
+#assumptions label,.notice,.legend{font-size:13px;color:#bfc4c4}#assumptions input{width:100%;margin-top:5px}
+.segments{height:9px;gap:0;border-radius:8px;overflow:hidden;flex-wrap:nowrap}.segments i{height:100%;background:#46505d}.segments i:nth-child(2){background:#889cb5}.segments i:nth-child(3){background:#a09aca}.segments i:nth-child(4){background:#9ce3be}.segments i:last-child{background:#ffb578}
+.legend{margin:10px 0}#analysis details,.exports{margin:15px 0}summary{cursor:pointer;color:var(--mint)}#customers details div{margin-top:9px}
+#customerCount{margin-right:auto}#mapDialog{background:#191a1c;color:white;border:none;padding:0;width:100vw;max-width:none;height:100dvh;max-height:none}
+#mapDialog section{margin:0;border:0}#mapDialog svg{max-height:76vh}
+#receipt:empty{display:none}#metrics[hidden]{display:none}
+@media(max-width:740px){.viewbar button{font-size:12px;padding:8px}#site{margin-left:0}#map svg{max-height:none}.numbers .metric{min-width:46%;padding:10px}.numbers b{font-size:16px}#model{width:100%}}
+
+#only[aria-pressed=true],header a[aria-pressed=true]{color:var(--mint);border-color:var(--mint)}
+#raw{white-space:pre-wrap;overflow-wrap:anywhere}
+.breakdown{display:flex;justify-content:space-between;padding:10px;border-bottom:1px solid var(--line)}
+#decisions{margin-bottom:16px}
