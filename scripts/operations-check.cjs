@@ -139,8 +139,10 @@ async function check(){
   await p.route('**/run/*',route=>route.fulfill({status:500,body:'{}'}));
   await p.click('#refresh');
   await p.waitForSelector('#workspace',{state:'hidden'});
-  assert.match(await ask('Why?'),/No verified/);
+  // Both loading and failure hide the workspace. Wait for the failed
+  // request to settle before asserting what Copilot says after failure.
   await p.waitForSelector('#refresh:enabled');
+  assert.match(await ask('Why?'),/No verified/);
   assert.match(await ask('What about S1?'),/No verified/);
   assert.match(await p.textContent('#state'),/Evidence unavailable/);
   assert.deepEqual(errors,[]);
