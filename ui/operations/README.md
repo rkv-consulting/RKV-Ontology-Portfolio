@@ -1,8 +1,10 @@
 # RKV Operations
 
+For the connected dashboard follow [the local replay instructions](../../rehearsal/PREVIEW.md). The original independent example below now lives at `sample.html`.
+
 A standalone, synthetic candidate for the [shift interface](../../team/CYCLE03.md) in phase 4. The runtime files match the owner-private [RKV Operations](https://rkv-operations-desk-7v2.longazure2048.chatgpt.site) deployment at Site revision `884f8b408ebf76f99aceefa1356ac80354aa5481`. The copies deploy separately.
 
-From the repo root run `python3 -m http.server 4173 --bind 127.0.0.1 --directory ui/operations`, then visit http://127.0.0.1:4173/. There is no build or account setup. Use a fresh browser profile for repeatable results. All names, volumes, trends and records are illustrative. Keep prompts synthetic. Local rules interpret the chat. The browser stores conversation history and work in `rkv-demo-v3` on its own origin where storage is available. No customer system, hosted model, delivery service or shared task store is connected.
+From the repo root run `python3 -m http.server 4173 --bind 127.0.0.1 --directory ui/operations`, then visit http://127.0.0.1:4173/sample.html. There is no build or account setup. Use a fresh browser profile for repeatable results. All names, volumes, trends and records are illustrative. Keep prompts synthetic. Local rules interpret the chat. The browser stores conversation history and work in `rkv-demo-v3` on its own origin where storage is available. No customer system, hosted model, delivery service or shared task store is connected.
 
 ## Additional views
 

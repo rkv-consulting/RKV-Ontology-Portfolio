@@ -27,7 +27,8 @@ function view(i){
  $('panel').innerHTML=body;
 }
 function choose(n){
- result=null;index=n;const t=cases[n];$('pick').selectedIndex=n;
+ result=null;index=n;document.querySelector('nav a').href='index.html?case='+n;
+ history.replaceState(null,'','?case='+n);const t=cases[n];$('pick').selectedIndex=n;
  $('domain').textContent=label(t.domain)+'  /  Operations';$('title').textContent=stories[t.scenario][0];
  $('counter').textContent='Case '+String(n+1).padStart(3,'0')+' / '+cases.length;
  $('msg').textContent='Ready to simulate';document.querySelector('details').hidden=true;
@@ -40,7 +41,7 @@ $('run').onclick=async()=>{
  try{
   const r=await get('/run/'+index,'POST');
   if(r.id!==cases[index].id||r.diagnostic!=='PASS'||r.status!=='BLOCKED')throw Error();
-  result=r;view(1);document.querySelector('pre').textContent=JSON.stringify(r,null,2);
+  result=r;view(1);document.querySelector('pre').textContent=JSON.stringify({...r,ontology:undefined},null,2);
   document.querySelector('details').hidden=false;$('msg').textContent='Reference matched · '+r.id;
  }catch{result=null;view(0);$('msg').textContent='Result unavailable or unmatched. Check the local server and retry.'}
  finally{lock(false)}
@@ -51,5 +52,6 @@ $('prev').onclick=()=>choose(index-1);$('next').onclick=()=>choose(index+1);
 get('/cases').then(data=>{
  if(data.length!==240)throw Error();cases=data;
  for(const t of data)$('pick').add(new Option(label(t.domain)+' · '+fmt(t.records)+' records · '+stories[t.scenario][0]+' · Seed '+t.seed,t.id));
- choose(0);
+ const requested=Number(new URLSearchParams(location.search).get('case'));
+ choose(Number.isInteger(requested)&&cases[requested]?requested:0);
 }).catch(()=>{$('title').textContent='Library unavailable';$('msg').textContent='Start node rehearsal/preview.cjs and open http://127.0.0.1:4174/';lock(true)});

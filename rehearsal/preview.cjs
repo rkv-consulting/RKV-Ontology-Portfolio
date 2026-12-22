@@ -25,7 +25,12 @@ async function replay(i,baseline){
   actions[name]=(actions[name]||0)+1;
  }
  const {rowEvidence,business,...summary}=r;
- return {...summary,actions,signature:signature(r)};
+ const tuples=require('node:zlib').inflateSync(Buffer.from(rowEvidence.codes,'base64'));
+ if(tuples.length!==data.length)throw Error('Unaligned evidence');
+ return {...summary,actions,signature:signature(r),ontology:{
+  decisions:rowEvidence.dictionary,proposals:business.dictionary,
+  decisionCodes:tuples.toString('base64'),proposalCodes:data.toString('base64')
+ }};
 }
 function server(){
  const baseline=require('./preview-baseline.json');
@@ -39,7 +44,9 @@ function server(){
   if(req.headers.host!==host)return send(403,'{}');
   if(req.method==='GET'){
    if(req.url==='/cases')return send(200,JSON.stringify(trials));
-   const file=req.url==='/'?'runs.html':req.url.slice(1);
+   const route=req.url.split('?')[0];
+   if(route==='/impact.html')return send(200,fs.readFileSync(path.join(__dirname,'../demo/RKV-Ontology.html')),mime.html);
+   const file=route==='/'?'index.html':route.slice(1);
    const match=/^[a-z0-9-]+\.(html|css|svg|js)$/.exec(file);
    if(!match||!fs.existsSync(path.join(root,file)))return send(404,'{}');
    return send(200,fs.readFileSync(path.join(root,file)),mime[match[1]]);
