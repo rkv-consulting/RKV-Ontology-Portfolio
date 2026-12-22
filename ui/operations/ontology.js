@@ -50,18 +50,26 @@ function graph(){
  });
 }
 function table(){
- el('rows').innerHTML=filtered.slice(offset,offset+20).map(r=>'<tr class="'+(focusRow===r?'chosen':'')+'"><td><button>'+r.id+'</button></td><td>'+label(r.action)+'</td><td>'+label(r.reason)+'</td><td>'+esc(r.owner||'—')+'</td><td>'+label(r.state||'—')+'</td></tr>').join('');
+ el('rows').innerHTML=filtered.slice(offset,offset+20).map(r=>'<tr class="'+(focusRow===r?'chosen':'')+'"><td><button aria-pressed="'+(focusRow===r)+'">'+r.id+'</button></td><td>'+label(r.action)+'</td><td>'+label(r.reason)+'</td><td>'+esc(r.owner||'—')+'</td><td>'+label(r.state||'—')+'</td></tr>').join('');
  el('rows').querySelectorAll('button').forEach((b,j)=>b.onclick=()=>selectRow(filtered[offset+j]));
  el('range').textContent=filtered.length?(offset+1)+'–'+Math.min(offset+20,filtered.length)+' of '+fmt(filtered.length):'No matching records';
  el('prev').disabled=!offset;el('next').disabled=offset+20>=filtered.length;
 }
 function selectRow(r){
- focusRow=r;graph();table();el('graph').scrollIntoView({block:'nearest'});
+ focusRow=r;graph();
+ el('rows').querySelectorAll('tr').forEach((tr,j)=>{
+  const chosen=filtered[offset+j]===r;
+  tr.classList.toggle('chosen',chosen);
+  tr.querySelector('button').setAttribute('aria-pressed',String(chosen));
+ });
 }
 function filter(){
  const f=el('filter').value,q=el('search').value.trim().toUpperCase();
- filtered=scope.filter(r=>(f==='All'||r.action===f)&&r.id.includes(q));offset=0;
- focusRow=filtered[0];if(focusRow)graph();else{el('canvas').replaceChildren();el('details').textContent='No matching record'}
+ const exact=/^S\d+R\d+$/.test(q);
+ filtered=scope.filter(r=>(f==='All'||r.action===f)&&(exact?r.id===q:r.id.includes(q)));
+ const retained=filtered.indexOf(focusRow);
+ offset=retained<0?0:Math.floor(retained/20)*20;
+ focusRow=filtered[retained<0?0:retained]??null;if(focusRow)graph();else{el('canvas').replaceChildren();el('details').textContent='No matching record'}
  table();
 }
 function counts(){
@@ -70,22 +78,22 @@ function counts(){
 function changeScope(){
  scope=records.filter(r=>!el('site').value||r.site===el('site').value);
  el('filter').replaceChildren(new Option('All decisions','All'),...Array.from(new Set(scope.map(r=>r.action)),a=>new Option(label(a),a)));
- el('search').value='';filter();
+ el('search').value='';
+ focusRow=scope.find(r=>r.id===result.focus)||scope.find(r=>r.state)||scope[0];filter();
  const c=counts();
  el('metrics').innerHTML=['Records','Exceptions','Held','Stale'].map((k,i)=>'<div class="metric"><small>'+k+'</small><b>'+fmt(c[i])+'</b></div>').join('');
- const first=scope.find(r=>r.id===result.focus)||scope.find(r=>r.state)||scope[0];
- offset=Math.floor(scope.indexOf(first)/20)*20;selectRow(first);
+
  el('conversation').replaceChildren();
  note(label(result.domain)+' · '+(el('site').value||'All sites')+'\n'+fmt(c[1])+' exceptions across '+fmt(c[0])+' records. Ask about a record, owner, hold or recovery.');
 }
 function answer(q){
  const text=q.toLowerCase(),ids=text.match(/\bs\d+r\d+\b/g)||[];
- if(/\b(send|approve|release|delete|write|dispatch|assign|cancel|transfer)\b/.test(text))return 'Read only. I cannot change, approve or dispatch work.';
+ if(!/^(why|when|where|what|who|how|explain|show|did|was|is|has)\b/.test(text)&&/\b(send|approve|release|delete|write|dispatch|assign|cancel|transfer)\b/.test(text))return 'Read only. I cannot change, approve or dispatch work.';
  if(ids.length>1)return 'Ask about one record at a time.';
  if(ids.length){
   const row=scope.find(r=>r.id===ids[0].toUpperCase());
   if(!row)return 'That record is outside this case or site. Check the ID.';
-  el('filter').value='All';el('search').value=row.id;filter();filtered=[row];selectRow(row);return describe(row);
+  el('filter').value='All';el('search').value=row.id;filter();return describe(row);
  }
  if(/\bs\d+\b|\b\w+-\d+\b/.test(text))return 'Use the site selector or enter a full record ID such as '+scope[0].id+'.';
  if(/receipt/.test(text))return (el('site').value||'All sites')+' · '+fmt(scope.filter(r=>r.state==='REVIEWED').length)+' internal receipts.';
@@ -127,10 +135,19 @@ async function loadCase(){
 }
 el('refresh').onclick=el('choose').onchange=loadCase;
 el('site').onchange=changeScope;el('filter').onchange=el('search').oninput=filter;
-el('prev').onclick=()=>{offset-=20;table()};el('next').onclick=()=>{offset+=20;table()};
-function expand(on){el('graph').classList.toggle('full',on);el('expand').textContent=on?'Exit overlay':'Full overlay'}
-el('expand').onclick=()=>expand(!el('graph').classList.contains('full'));
-document.addEventListener('keydown',e=>{if(e.key==='Escape')expand(false)});
+el('prev').onclick=()=>{offset-=20;focusRow=filtered[offset];table();graph()};el('next').onclick=()=>{offset+=20;focusRow=filtered[offset];table();graph()};
+const overlay=el('overlay');
+function expand(on){
+ if(on===overlay.open)return;
+ if(on){
+  overlay.append(el('graph'));el('expand').textContent='Exit overlay';
+  overlay.showModal();el('expand').focus();
+ }else{
+  overlay.close();el('metrics').after(el('graph'));el('expand').textContent='Full overlay';el('expand').focus({preventScroll:true});
+ }
+}
+el('expand').onclick=()=>expand(!overlay.open);
+overlay.oncancel=e=>{e.preventDefault();expand(false)};
 mobile.onchange=graph;
 el('chat').hidden=innerWidth<=1050;el('toggle').onclick=()=>{el('chat').hidden=!el('chat').hidden};el('close').onclick=()=>el('chat').hidden=true;
 el('ask').onsubmit=e=>{

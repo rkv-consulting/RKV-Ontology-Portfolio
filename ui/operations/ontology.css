@@ -17,11 +17,14 @@ h1,h2{margin:0 auto 0 0;letter-spacing:-.035em}h1{font-size:25px}h2{font-size:17
 #canvas svg{display:block;width:100%;min-width:610px;max-height:365px}svg text{fill:white;font-weight:500}
 g[role=button]{cursor:pointer}g[role=button]:hover rect{stroke:var(--mint)}
 #details{padding-top:13px;line-height:1.8;overflow-wrap:anywhere}#details b,#state strong,td button{color:var(--mint)}
-#graph.full{position:fixed;inset:0;margin:0;z-index:4;overflow:auto;border-radius:0;padding:28px}#graph.full svg{max-height:72vh}
+#overlay #graph{position:fixed;inset:0;margin:0;z-index:4;overflow:auto;border-radius:0;padding:28px}#overlay #graph svg{max-height:72vh}
 .scroll{overflow:auto}table{border-collapse:collapse;width:100%;margin:14px 0;font-size:13px}td,th{padding:10px 7px;border-bottom:1px solid var(--line);text-align:left;white-space:nowrap}th{color:var(--dim);font-weight:500}td button{background:none;border:0;padding:0}tr.chosen{background:#26322e}#range{margin-right:auto}
 aside{width:clamp(320px,26vw,425px);background:#151618;border-left:1px solid var(--line);display:flex;flex-direction:column;gap:12px;padding:19px}
 #conversation{flex:1;overflow:auto;min-height:60px}p{padding:13px;background:#212325;border-radius:13px;white-space:pre-line;overflow-wrap:anywhere;margin:10px 0}.question{background:#303734;margin-left:12%}
 #suggestions button{margin:3px;font-size:13px}textarea{width:100%;resize:none}
 [hidden]{display:none!important}
 @media(max-width:1050px){aside{position:fixed;inset:62px 0 0 auto;max-width:100%;z-index:5;box-shadow:-10px 0 40px #0004}main{padding:18px}}
-@media(max-width:740px){header{height:auto;min-height:58px;flex-wrap:wrap;padding:10px;gap:10px;font-size:12px}header strong{display:none}.logo{width:40px}#layout{height:auto}main{padding:12px}#choose{flex:1;width:100%}.controls{width:100%}#metrics{grid-template-columns:1fr 1fr}#graph.full{padding:18px}#canvas svg{min-width:0;max-height:none}aside{width:100%;inset:0}#search{flex:1}section{padding:12px}#canvas{margin:10px -11px}h1{font-size:23px}.metric b{font-size:21px}}
+@media(max-width:740px){header{height:auto;min-height:58px;flex-wrap:wrap;padding:10px;gap:10px;font-size:12px}header strong{display:none}.logo{width:40px}#layout{height:auto}main{padding:12px}#choose{flex:1;width:100%}.controls{width:100%}#metrics{grid-template-columns:1fr 1fr}#overlay #graph{padding:18px}#canvas svg{min-width:0;max-height:none}aside{width:100%;inset:0}#search{flex:1}section{padding:12px}#canvas{margin:10px -11px}h1{font-size:23px}.metric b{font-size:21px}}
+
+#overlay{padding:0;border:none;width:100vw;max-width:none;height:100dvh;max-height:none;background:#191a1c;color:inherit}
+#overlay::backdrop{background:#101112}
