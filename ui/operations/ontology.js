@@ -150,7 +150,7 @@ async function get(path,method='GET'){
 async function loadCase(){
  const i=el('choose').selectedIndex,t=cases[i];
  el('choose').disabled=el('refresh').disabled=true;
- result=focusRow=lastSelection=null;scope=filtered=records=[];
+ result=focusRow=lastSelection=null;scope=[];filtered=[];records=[];
  expand(false);el('workspace').hidden=true;el('conversation').replaceChildren();el('prompt').value='';
  el('state').textContent='Running the shift and checking the reference…';
  history.replaceState(null,'','?case='+i+location.hash);
@@ -169,7 +169,7 @@ async function loadCase(){
   el('workspace').hidden=false;changeScope();showView(workspace.active);document.querySelector('main').scrollTop=0;
   el('state').innerHTML='<strong>Reference matched</strong>　·　Synthetic shift　·　'+r.sites+' site(s)　·　Formal acceptance deferred';
  }catch{
-  result=focusRow=lastSelection=null;scope=filtered=records=[];
+  result=focusRow=lastSelection=null;scope=[];filtered=[];records=[];
   el('conversation').replaceChildren();el('workspace').hidden=true;el('state').textContent='Evidence unavailable. Retry this case. No sample data substituted.';
  }finally{el('choose').disabled=el('refresh').disabled=false}
 }
@@ -177,7 +177,12 @@ el('refresh').onclick=el('choose').onchange=loadCase;
 el('only').onclick=()=>{el('only').setAttribute('aria-pressed',String(el('only').getAttribute('aria-pressed')!=='true'));filter()};
 el('site').onchange=()=>{changeScope();showView(workspace.active)};el('filter').onchange=el('search').oninput=filter;
 function pageBy(step){
- offset+=step;lastSelection=focusRow=filtered[offset];table();graph();
+ offset+=step;focusRow=filtered[offset];
+ // Browsing a narrowed queue changes the displayed row only.
+ if(!el('search').value.trim()&&el('filter').value==='All'&&el('only').getAttribute('aria-pressed')!=='true'){
+  lastSelection=focusRow;
+ }
+ table();graph();
  if(el(step>0?'next':'prev').disabled)el('rows').querySelector('button')?.focus();
 }
 el('prev').onclick=()=>pageBy(-20);el('next').onclick=()=>pageBy(20);

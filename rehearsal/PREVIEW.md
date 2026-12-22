@@ -14,7 +14,7 @@ To exercise the connected dashboard in Chrome, make Playwright Core available to
 
 Use Node 24 and run `node rehearsal/preview.cjs` from a clean checkout. The process binds to 127.0.0.1 only. Restart it after changing the build. Startup checks the presence and format of every reference and loads the UI assets. Each replay then compares the observed behavior with its frozen reference. No route writes customer data.
 
-Check `curl -fsS http://127.0.0.1:4174/readyz` for synthetic mode, 240 cases and replay occupancy. A healthy process can still return a mismatch on a particular case. Concurrent replay requests return 409 with a two-second retry hint. Keep retries bounded. Investigate any mismatch before rerunning. SIGTERM closes the listener and lets in-flight work finish. To roll back, stop the process and launch the previous tested checkout. Never copy the current outputs into the expected references.
+Check `curl -fsS http://127.0.0.1:4174/readyz` for synthetic mode, 240 cases and replay occupancy. A healthy process can still return a mismatch on a particular case. Concurrent replay requests return 409 with a two-second retry hint. Keep retries bounded. Investigate any mismatch before rerunning. SIGTERM closes the listener and allows a replay up to its 60-second deadline and closes remaining connections after 65 seconds. To roll back, stop the process and launch the previous tested checkout. Never copy the current outputs into the expected references.
 
 The queue accepts exact IDs or explicit prefixes such as S1R5*. A temporary filter leaves the previous selection intact until a new record is chosen. Site totals cover all rows in the selected site, regardless of the queue filters. Sandbox metrics describe modeled commitments.
 

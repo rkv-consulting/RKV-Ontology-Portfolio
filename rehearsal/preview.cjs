@@ -13,7 +13,7 @@ async function replay(i,baseline){
  const t=trials[i];
  if(!t)throw Error('Unknown case');
  const {stdout}=await run(process.execPath,[path.join(__dirname,'../allcases.cjs'),'preview',t.id],
-  {timeout:60000,maxBuffer:4000000,env:{}});
+  {timeout:60000,killSignal:'SIGKILL',maxBuffer:4000000,env:{}});
  const r=JSON.parse(stdout);
  if(r.id!==t.id||r.diagnostic!=='PASS'||r.status!=='BLOCKED'||signature(r)!==baseline[t.id])
   throw Error('Evidence mismatch');
@@ -85,7 +85,10 @@ function server(){
  app.drain=()=>{
   if(draining)return;
   draining=true;
-  app.close();
+  // Allow the replay deadline plus five seconds to flush its response.
+  const deadline=setTimeout(()=>app.closeAllConnections(),65000);
+  deadline.unref();
+  app.close(()=>clearTimeout(deadline));
  };
  return app;
 }

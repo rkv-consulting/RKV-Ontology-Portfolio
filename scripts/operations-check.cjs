@@ -86,6 +86,8 @@ async function check(){
   await p.fill('#search','S1R5*');
   assert.ok(await p.locator('#rows button').count()>1);
   assert.equal(await p.textContent('#metrics'),siteTotals);
+  await p.click('#next');
+  assert.match(await p.textContent('#details b'),/^S1R5/);
   await p.fill('#search','');
   assert.equal(await p.textContent('#details b'),'S1R0');
   const button=p.locator('#rows button').nth(3);
@@ -132,6 +134,9 @@ async function check(){
   await p.click('#refresh');
   await p.waitForSelector('#workspace',{state:'hidden'});
   assert.match(await ask('Why?'),/No verified/);
+  await p.waitForSelector('#refresh:enabled');
+  assert.match(await ask('What about S1?'),/No verified/);
+  assert.match(await p.textContent('#state'),/Evidence unavailable/);
   assert.deepEqual(errors,[]);
   console.log('Dashboard interaction checks passed');
  }finally{await browser?.close();s.close()}
