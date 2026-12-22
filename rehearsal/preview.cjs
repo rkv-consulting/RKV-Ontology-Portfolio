@@ -32,39 +32,66 @@ async function replay(i,baseline){
   decisionCodes:tuples.toString('base64'),proposalCodes:data.toString('base64')
  }};
 }
+function validateRegistry(baseline){
+ const ids=new Set(trials.map(t=>t.id));
+ if(ids.size!==240||trials.length!==240||Object.keys(baseline).length!==ids.size||
+    trials.some(({id})=>!Object.hasOwn(baseline,id)||typeof baseline[id]!=='string'||
+      !/^[a-f0-9]{64}$/.test(baseline[id])))throw Error('Incomplete shift references');
+}
 function server(){
- const baseline=require('./preview-baseline.json');
- let busy=false;
- return require('node:http').createServer(async(req,res)=>{
+ const baseline=Object.freeze({...require('./preview-baseline.json')});
+ validateRegistry(baseline);
+ // Serve a consistent build and fail startup on missing dashboard assets.
+ const assets=new Map();
+ for(const name of ['index.html','runs.html','mark.svg','type.css','ontology.css',
+   'machines.js','network.js','telemetry.js','workspace.js','ontology.js','runs.js']){
+  assets.set('/'+name,fs.readFileSync(path.join(root,name)));
+ }
+ assets.set('/impact-core.js',fs.readFileSync(path.join(__dirname,'../demo/core.js')));
+ const samples=JSON.stringify({
+  carriers:require('../demo/lab.cjs').dot(),flights:require('../demo/records.cjs').load()
+ });
+ let busy=false,draining=false;
+ const app=require('node:http').createServer({requestTimeout:15000,headersTimeout:10000},async(req,res)=>{
+  res.setHeader('Referrer-Policy','no-referrer');
+  res.setHeader('Content-Security-Policy',"default-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' data:; frame-ancestors 'none'; object-src 'none'; base-uri 'none'; form-action 'none'");
   function send(code,data,type='application/json'){
    res.writeHead(code,{'Content-Type':type+'; charset=utf-8','Cache-Control':'no-store','X-Content-Type-Options':'nosniff','X-Frame-Options':'DENY'});
    res.end(data);
   }
   const host='127.0.0.1:'+req.socket.localPort;
   if(req.headers.host!==host)return send(403,'{}');
+  if(draining)return send(503,'{}');
   if(req.method==='GET'){
    if(req.url==='/cases')return send(200,JSON.stringify(trials));
    const route=req.url.split('?')[0];
-   if(route==='/impact-core.js')return send(200,fs.readFileSync(path.join(__dirname,'../demo/core.js')),mime.js);
-   if(route==='/public-samples')return send(200,JSON.stringify({
-    carriers:require('../demo/lab.cjs').dot(),flights:require('../demo/records.cjs').load()
-   }));
+   if(route==='/readyz')return send(200,JSON.stringify({mode:'synthetic',cases:trials.length,busy}));
+   if(route==='/public-samples')return send(200,samples);
    if(route==='/impact.html'||route==='/sample.html'){
     res.writeHead(302,{Location:route==='/impact.html'?'/#impact':'/#network'});return res.end();
    }
-   const file=route==='/'?'index.html':route.slice(1);
-   const match=/^[a-z0-9-]+\.(html|css|svg|js)$/.exec(file);
-   if(!match||!fs.existsSync(path.join(root,file)))return send(404,'{}');
-   return send(200,fs.readFileSync(path.join(root,file)),mime[match[1]]);
+   const file=route==='/'?'/index.html':route;
+   if(!assets.has(file))return send(404,'{}');
+   return send(200,assets.get(file),mime[path.extname(file).slice(1)]);
   }
   const m=/^\/run\/(0|[1-9]\d{0,2})$/.exec(req.url);
   if(req.method!=='POST'||req.headers.origin!=='http://'+host||!m||!trials[+m[1]])return send(403,'{}');
-  if(busy)return send(409,'{}');
+  if(busy){res.setHeader('Retry-After','2');return send(409,'{}')}
   busy=true;
   try{send(200,JSON.stringify(await replay(+m[1],baseline)))}
   catch(e){console.error(e.message.slice(0,160));send(500,'{}')}
   finally{busy=false}
  });
+ app.drain=()=>{
+  if(draining)return;
+  draining=true;
+  app.close();
+ };
+ return app;
 }
-module.exports={signature,replay,server};
-if(require.main===module)server().listen(4174,'127.0.0.1',()=>console.log('http://127.0.0.1:4174/'));
+module.exports={signature,replay,server,validateRegistry};
+if(require.main===module){
+ const app=server();
+ for(const signal of ['SIGTERM','SIGINT'])process.once(signal,app.drain);
+ app.listen(4174,'127.0.0.1',()=>console.log('http://127.0.0.1:4174/'));
+}

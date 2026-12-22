@@ -33,6 +33,11 @@ async function check(){
   assert.match(await ask('Customer impact'),/5,627 newly late/);
   await p.click('#approve');await p.click('#approve');
   assert.match(await p.textContent('#receipt'),/0 created · 25 already present/);
+  for(const [raw,expected] of [['24.5','25'],['-1','0'],['400','336']]){
+   await p.fill('#hours',raw);await p.press('#hours','Tab');
+   assert.equal(await p.inputValue('#hours'),expected);
+   assert.ok((await ask('Customer impact')).includes(expected+'h delay'));
+  }
   await p.fill('#hours','0');await p.press('#hours','Tab');
   assert.match(await ask('Customer impact'),/0 newly late/);
   assert.equal(await p.isDisabled('#approve'),true);
@@ -76,6 +81,13 @@ async function check(){
   assert.equal(await p.textContent('#details b'),'S1R50');
   assert.equal(await p.locator('#rows button').count(),1);
   await p.fill('#search','');
+  assert.equal(await p.textContent('#details b'),'S1R0');
+  const siteTotals=await p.textContent('#metrics');
+  await p.fill('#search','S1R5*');
+  assert.ok(await p.locator('#rows button').count()>1);
+  assert.equal(await p.textContent('#metrics'),siteTotals);
+  await p.fill('#search','');
+  assert.equal(await p.textContent('#details b'),'S1R0');
   const button=p.locator('#rows button').nth(3);
   const selected=await button.textContent();
   await button.focus();await button.press('Enter');

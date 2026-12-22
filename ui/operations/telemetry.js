@@ -18,7 +18,7 @@ function renderTelemetry(rows,totals){
   return '<div class="metric"><small>'+name+'</small><b>'+fmt(totals[k])+'</b><svg viewBox="0 0 112 32" aria-label="'+name+' by ordered record group">'+bars+'</svg></div>';
  }).join('');
  const panel=document.createElement('div');panel.className='distribution';
- panel.innerHTML='<small>Decision mix</small>'+Array.from(actions).sort((a,b)=>b[1]-a[1]).map(([name,n])=>'<div>'+label(name)+'<span>'+fmt(n)+'</span></div><div class="meter"><i style="width:'+n*100/rows.length+'%"></i></div>').join('');
+ panel.innerHTML='<small>Decision mix · Site selection</small>'+Array.from(actions).sort((a,b)=>b[1]-a[1]).map(([name,n])=>'<div>'+esc(label(name))+'<span>'+fmt(n)+'</span></div><div class="meter"><i style="width:'+n*100/rows.length+'%"></i></div>').join('');
  el('conversation').append(panel);
 }
 function delayCurve(rows,code,hours,affected){

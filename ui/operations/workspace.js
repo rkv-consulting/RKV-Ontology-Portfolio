@@ -99,7 +99,7 @@ const workspace=(()=>{
    const items=g.items.map(t=>'<div><button data-record="'+t.id+'">'+t.id+'</button> '+money(t.amount)+' · Planned '+t.planned+'h · Due '+t.due+'h · Late '+t.late+'h</div>').join('');
    return '<tr><td><details><summary>'+g.customer+'</summary>'+items+'</details></td><td>'+g.count+'</td><td>'+money(g.exposure)+'</td><td>'+status+'</td></tr>';
   }).join('');
-  el('customers').querySelectorAll('button').forEach(b=>b.onclick=()=>{el('filter').value='All';el('search').value=b.dataset.record;filter();show('trace');el('graph').scrollIntoView({block:'nearest'})});
+  el('customers').querySelectorAll('button').forEach(b=>b.onclick=()=>{el('filter').value='All';el('search').value=b.dataset.record;filter();if(focusRow)lastSelection=focusRow;show('trace');el('graph').scrollIntoView({block:'nearest'})});
   el('customerCount').textContent=list.length?fmt(offset+1)+'–'+fmt(Math.min(list.length,offset+8))+' of '+fmt(list.length):'No customers in this view';
   el('back').disabled=offset===0;el('more').disabled=offset+8>=list.length;
  }

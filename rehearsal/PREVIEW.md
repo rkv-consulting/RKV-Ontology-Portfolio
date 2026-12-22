@@ -9,3 +9,15 @@ The 240 SHA-256 values in preview-baseline.json were equal across two local runs
 Run `node --test tests/preview.test.cjs` for targeted checks. The full campaign and operator requirements remain separate. This page is unsuitable for blinded scoring because it reveals the results.
 
 To exercise the connected dashboard in Chrome, make Playwright Core available to Node and run `node scripts/operations-check.cjs` from the repository root. This optional check starts a temporary loopback server and tests selection, scope, exact record IDs, keyboard navigation, overlay focus, chat and failure handling. Complete record IDs use exact matching. Clear the search field to see the full queue again.
+
+## Operating the synthetic service
+
+Use Node 24 and run `node rehearsal/preview.cjs` from a clean checkout. The process binds to 127.0.0.1 only. Restart it after changing the build. Startup checks the presence and format of every reference and loads the UI assets. Each replay then compares the observed behavior with its frozen reference. No route writes customer data.
+
+Check `curl -fsS http://127.0.0.1:4174/readyz` for synthetic mode, 240 cases and replay occupancy. A healthy process can still return a mismatch on a particular case. Concurrent replay requests return 409 with a two-second retry hint. Keep retries bounded. Investigate any mismatch before rerunning. SIGTERM closes the listener and lets in-flight work finish. To roll back, stop the process and launch the previous tested checkout. Never copy the current outputs into the expected references.
+
+The queue accepts exact IDs or explicit prefixes such as S1R5*. A temporary filter leaves the previous selection intact until a new record is chosen. Site totals cover all rows in the selected site, regardless of the queue filters. Sandbox metrics describe modeled commitments.
+
+## Release boundary
+
+The server has no customer identity provider, tenant authorization layer or live delivery worker. Keep it private and synthetic. Before live use, bind a named tenant and read-only source to a reviewed contract, validate reconciliation against independent exports and prove role separation, tenant isolation, retention, monitoring and rollback in that environment. Complete the independent and human workflow gates on the intended build. Obtain explicit approval before enabling any external write. A successful readiness check, AI review or diagnostic replay grants no acceptance credit.

@@ -48,3 +48,36 @@ test('ontology rows agree with the case ledger, including stale owners',async()=
   assert.equal(states.HELD||0,r.shift.holds);
  }
 });
+
+test('startup requires all 240 frozen references without extra IDs',()=>{
+ const {validateRegistry}=require('../rehearsal/preview.cjs');
+ const {[trials[0].id]:first,...rest}=baseline;
+ validateRegistry(baseline);
+ for(const invalid of [rest,{...rest,other:first},{...baseline,extra:first},
+     {...rest,[trials[0].id]:'invalid'}]){
+  assert.throws(()=>validateRegistry(invalid),/Incomplete shift references/);
+ }
+});
+
+test('readiness describes synthetic workload only and shutdown drains current replay',async t=>{
+ const s=server();
+ await new Promise(resolve=>s.listen(0,'127.0.0.1',resolve));
+ t.after(()=>s.drain());
+ const origin='http://127.0.0.1:'+s.address().port;
+ const status=await fetch(origin+'/readyz');
+ assert.deepEqual(await status.json(),{mode:'synthetic',cases:240,busy:false});
+ assert.equal((await fetch(origin+'/brand.html')).status,404);
+ const home=await fetch(origin+'/');
+ assert.match(home.headers.get('content-security-policy'),/frame-ancestors 'none'/);
+ for(const [,asset] of (await home.text()).matchAll(/(?:src|href)="([^#"]+)"/g)){
+  assert.equal((await fetch(origin+'/'+asset)).status,200,asset);
+ }
+ const started=new Promise(resolve=>s.once('request',resolve));
+ const pending=fetch(origin+'/run/0',{method:'POST',headers:{origin}});
+ await started;
+ const closed=new Promise(resolve=>s.once('close',resolve));
+ s.drain();s.drain();
+ assert.equal(s.listening,false);
+ assert.equal((await (await pending).json()).signature,baseline[trials[0].id]);
+ await closed;
+});

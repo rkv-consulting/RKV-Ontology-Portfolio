@@ -52,13 +52,21 @@ function graph(){
  });
 }
 function table(){
- el('rows').innerHTML=filtered.slice(offset,offset+20).map(r=>'<tr class="'+(focusRow===r?'chosen':'')+'"><td><button aria-pressed="'+(focusRow===r)+'">'+r.id+'</button></td><td>'+r.customer+'</td><td>'+r.resource+'</td><td>'+label(r.action)+'</td><td>'+label(r.reason)+'</td><td>'+esc(r.owner||'—')+'</td><td>'+label(r.state||'—')+'</td></tr>').join('');
- el('rows').querySelectorAll('button').forEach((b,j)=>b.onclick=()=>selectRow(filtered[offset+j]));
+ const body=el('rows');body.replaceChildren();
+ for(const r of filtered.slice(offset,offset+20)){
+  const tr=body.insertRow(),button=document.createElement('button');
+  tr.classList.toggle('chosen',focusRow===r);
+  button.textContent=r.id;button.setAttribute('aria-pressed',String(focusRow===r));
+  button.onclick=()=>selectRow(r);tr.insertCell().append(button);
+  for(const value of [r.customer,r.resource,label(r.action),label(r.reason),r.owner||'—',label(r.state||'—')]){
+   tr.insertCell().textContent=value;
+  }
+ }
  el('range').textContent=filtered.length?(offset+1)+'–'+Math.min(offset+20,filtered.length)+' of '+fmt(filtered.length):'No matching records';
  el('prev').disabled=!offset;el('next').disabled=offset+20>=filtered.length;
 }
 function selectRow(r){
- focusRow=r;showView('trace');graph();
+ lastSelection=focusRow=r;showView('trace');graph();
  el('rows').querySelectorAll('tr').forEach((tr,j)=>{
   const chosen=filtered[offset+j]===r;
   tr.classList.toggle('chosen',chosen);
@@ -67,9 +75,10 @@ function selectRow(r){
 }
 function filter(){
  const f=el('filter').value,q=el('search').value.trim().toUpperCase();
+ const prefix=q.endsWith('*')?q.slice(0,-1):null;
  const exact=/^(S\d+R\d+|K\d{7})$/.test(q);
- filtered=scope.filter(r=>(el('only').getAttribute('aria-pressed')!=='true'||r.resource===el('resource').value)&&(f==='All'||r.action===f)&&(exact?r.id===q:r.id.includes(q)));
- if(focusRow)lastSelection=focusRow;
+ filtered=scope.filter(r=>(el('only').getAttribute('aria-pressed')!=='true'||r.resource===el('resource').value)&&(f==='All'||r.action===f)&&(prefix!==null?r.id.startsWith(prefix):exact?r.id===q:r.id.includes(q)));
+ // Automatic matches are temporary until the operator chooses a row.
  const retained=filtered.indexOf(lastSelection);
  offset=retained<0?0:Math.floor(retained/20)*20;
  focusRow=filtered[retained<0?0:retained]??null;if(focusRow)graph();else{el('canvas').replaceChildren();el('details').textContent='No matching record'}
@@ -82,7 +91,7 @@ function changeScope(){
  scope=records.filter(r=>!el('site').value||r.site===el('site').value);
  el('filter').replaceChildren(new Option('All decisions','All'),...Array.from(new Set(scope.map(r=>r.action)),a=>new Option(label(a),a)));
  el('search').value='';el('only').setAttribute('aria-pressed','false');
- focusRow=scope.find(r=>r.id===result.focus)||scope.find(r=>r.state)||scope[0];filter();
+ lastSelection=focusRow=scope.find(r=>r.id===result.focus)||scope.find(r=>r.state)||scope[0];filter();
  workspace.scopeChanged();
  const c=counts();
  if(result.sandbox){
@@ -103,7 +112,8 @@ function answer(q){
  if(ids.length){
   const row=scope.find(r=>r.id===ids[0].toUpperCase());
   if(!row)return 'That record is outside this case or site. Check the ID.';
-  el('filter').value='All';el('search').value=row.id;el('only').setAttribute('aria-pressed','false');filter();showView('trace');return describe(row)+' · '+(row.commitment.state==='open'?'Planned '+row.commitment.planned+'h, due '+row.commitment.due+'h.':label(row.commitment.state)+'.');
+  if(!row.commitment)return 'Commitment evidence unavailable. Reload this case.';
+  el('filter').value='All';lastSelection=row;el('search').value=row.id;el('only').setAttribute('aria-pressed','false');filter();showView('trace');return describe(row)+' · '+(row.commitment.state==='open'?'Planned '+row.commitment.planned+'h, due '+row.commitment.due+'h.':label(row.commitment.state)+'.');
  }
  if(/\bs\d+\b|\b\w+-\d+\b/.test(text))return 'Use the site selector or enter a full record ID such as '+scope[0].id+'.';
  const impactReply=workspace.answer(text);if(impactReply)return impactReply;
@@ -159,14 +169,15 @@ async function loadCase(){
   el('workspace').hidden=false;changeScope();showView(workspace.active);document.querySelector('main').scrollTop=0;
   el('state').innerHTML='<strong>Reference matched</strong>　·　Synthetic shift　·　'+r.sites+' site(s)　·　Formal acceptance deferred';
  }catch{
-  result=null;el('workspace').hidden=true;el('state').textContent='Evidence unavailable. Retry this case. No sample data substituted.';
+  result=focusRow=lastSelection=null;scope=filtered=records=[];
+  el('conversation').replaceChildren();el('workspace').hidden=true;el('state').textContent='Evidence unavailable. Retry this case. No sample data substituted.';
  }finally{el('choose').disabled=el('refresh').disabled=false}
 }
 el('refresh').onclick=el('choose').onchange=loadCase;
 el('only').onclick=()=>{el('only').setAttribute('aria-pressed',String(el('only').getAttribute('aria-pressed')!=='true'));filter()};
 el('site').onchange=()=>{changeScope();showView(workspace.active)};el('filter').onchange=el('search').oninput=filter;
 function pageBy(step){
- offset+=step;focusRow=filtered[offset];table();graph();
+ offset+=step;lastSelection=focusRow=filtered[offset];table();graph();
  if(el(step>0?'next':'prev').disabled)el('rows').querySelector('button')?.focus();
 }
 el('prev').onclick=()=>pageBy(-20);el('next').onclick=()=>pageBy(20);
