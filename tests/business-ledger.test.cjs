@@ -112,3 +112,17 @@ test('confirm a retained shard by its original digest after a cleanup failure',t
   fs.copyFileSync(file,path.join(dir,temp));
   assert.equal(reportLink(dir,temp),false);
 });
+
+test('failed conflict cleanup preserves the original file and leaves no unrelated temp',t=>{
+  const {publish,confirm}=require('../lab/business-ledger.cjs');
+  const dir=fs.mkdtempSync(path.join(require('node:os').tmpdir(),'rkv-conflict-'));
+  t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const file=path.join(dir,'allcases-one0.jsonl');
+  publish(file,'first');
+  const fault=t.mock.method(fs,'unlinkSync',()=>{throw Error('cleanup failure')});
+  assert.throws(()=>publish(file,'second'),{code:'EEXIST'});
+  fault.mock.restore();
+  assert.deepEqual(fs.readdirSync(dir),['allcases-one0.jsonl']);
+  assert.equal(fs.readFileSync(file,'utf8'),'first');
+  assert.throws(()=>confirm(file,'0'.repeat(64)),{message:'Publication digest mismatch'});
+});

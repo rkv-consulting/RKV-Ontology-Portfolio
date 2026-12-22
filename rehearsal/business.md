@@ -44,5 +44,11 @@ use the filename and SHA256 from that error with
 affected report). Confirmation checks durable bytes only. It never
 regenerates timings or gives case credit. Run compare again to check all
 shards. Only a leftover temporary hard link to the same report inode is
-recognized on readback. An unrelated temporary file blocks the checkout.
+recognized and reported during generation or readback. An unrelated temporary file blocks the checkout.
 Use a fresh checkout to regenerate a campaign if a required shard is missing.
+
+The original digest must come from the interrupted process's output.
+The confirmation command checks byte equality and directory sync only.
+It never establishes the provenance of a supplied digest. Keep the original
+error log for audit. If cleanup cannot remove a conflicting temporary file,
+preserve the directory for inspection and use a fresh checkout.

@@ -146,7 +146,11 @@ function publish(file, bytes) {
         } catch (inspection) { error.inspection = inspection; }
       }
       if (!linked) {
-        try { fs.unlinkSync(temporary); } catch (cleanup) { error.cleanup = cleanup; }
+        try { fs.unlinkSync(temporary); } catch (cleanup) {
+          error.cleanup = cleanup;
+          try { fs.rmSync(temporary,{force:true}); }
+          catch (failure) { error.orphan = temporary; error.cleanupRetry = failure; }
+        }
         throw error;
       }
     }
@@ -182,7 +186,8 @@ function confirm(file, expectedSHA256) {
   assert.match(expectedSHA256,/^[a-f0-9]{64}$/);
   assert(fs.lstatSync(file).isFile());
   const raw = fs.readFileSync(file);
-  assert.equal(require('node:crypto').createHash('sha256').update(raw).digest('hex'),expectedSHA256);
+  const actual = require('node:crypto').createHash('sha256').update(raw).digest('hex');
+  if (actual !== expectedSHA256) throw Error('Publication digest mismatch');
   const fd = fs.openSync(path.dirname(file),'r');
   try { fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
   assert(fs.readFileSync(file).equals(raw));

@@ -1,6 +1,6 @@
 """Reject plausible but false handoff evidence even with matching run digests."""
 import base64, hashlib, zlib
-import copy, contextlib, sys
+import copy, contextlib, sys, subprocess, uuid
 import json
 import runpy
 from pathlib import Path
@@ -28,7 +28,7 @@ def reject(row, reason, mutate):
         verify(bad)
     except ValueError as exc:
         if str(exc)==reason:
-            return
+            return 1
         raise AssertionError(f'expected {reason}, got {exc}') from exc
     raise AssertionError('corrupt evidence accepted')
 
@@ -82,50 +82,68 @@ def controls(rows):
                 count += 1
             else:
                 raise AssertionError('accepted wrong '+field)
-        reject(r,'site count',lambda x:x['siteChecks'].pop())
-        reject(r,'decision or receipt',lambda x:x['rowEvidence']['dictionary'][0].__setitem__(1,'WRONG'))
-        reject(r,'disposition totals',lambda x:x['shift'].update(receipts=-1))
-        reject(r,'row count or digest',lambda x:x['rowEvidence'].update(sha256='0'*64))
-        reject(r,'decision or receipt',lambda x:x['rowEvidence']['dictionary'][-1].__setitem__(2,-1))
-        reject(r,'site fixture',lambda x:x['siteChecks'][0].__setitem__(1,'S0R999999'))
-        reject(r,'queue ID linkage',lambda x:x.update(observed='0'*64,expected='0'*64))
-        reject(r,'receipt ID linkage',lambda x:x['shift'].update(observed='0'*64))
-        reject(r,'business proposal',lambda x:x['business']['dictionary'][0].__setitem__(0,'FORGED'))
-        reject(r,'business proposal',lambda x:x['business']['dictionary'][-1].__setitem__(1,-999999))
-        reject(r,'business proposal',lambda x:x['business']['dictionary'][0].__setitem__(2,3))
-        reject(r,'business ID linkage',lambda x:x['business'].update(sha256='0'*64))
-        reject(r,'review readback',lambda x:x['review'].update(attempts=2))
-        reject(r,'review readback',lambda x:x['review'].update(receipt='FORGED'))
-        reject(r,'review readback',lambda x:x['review'].update(attempts=bool(x['review']['attempts'])))
-        reject(r,'role or pagination',lambda x:x.update(pages=0))
-        reject(r,'role or pagination',lambda x:x.update(role='other'))
-        reject(r,'handoff outcome',lambda x:x.update(handoff='UNVERIFIED'))
-        reject(r,'decision counts',lambda x:x.update(counts={}))
-        reject(r,'wrong review focus',lambda x:x.update(focus='S0R999999'))
-        reject(r,'diagnostic type',lambda x:x.update(type='accepted'))
-        reject(r,'business coverage',missing_middle)
-        reject(r,'business codes',lambda x:x['business']['dictionary'].append(['UNUSED',0,1]))
-        reject(r,'unknown or unused code',lambda x:x['rowEvidence']['dictionary'].append(['UNUSED']))
-        reject(r,'wrong site probe',wrong_site)
-        count += 25
+        count += reject(r,'site count',lambda x:x['siteChecks'].pop())
+        count += reject(r,'decision or receipt',lambda x:x['rowEvidence']['dictionary'][0].__setitem__(1,'WRONG'))
+        count += reject(r,'disposition totals',lambda x:x['shift'].update(receipts=-1))
+        count += reject(r,'row count or digest',lambda x:x['rowEvidence'].update(sha256='0'*64))
+        count += reject(r,'decision or receipt',lambda x:x['rowEvidence']['dictionary'][-1].__setitem__(2,-1))
+        count += reject(r,'site fixture',lambda x:x['siteChecks'][0].__setitem__(1,'S0R'+str(x['records'])))
+        count += reject(r,'queue ID linkage',lambda x:x.update(observed='0'*64,expected='0'*64))
+        count += reject(r,'receipt ID linkage',lambda x:x['shift'].update(observed='0'*64))
+        count += reject(r,'business proposal',lambda x:x['business']['dictionary'][0].__setitem__(0,'FORGED'))
+        count += reject(r,'business proposal',lambda x:x['business']['dictionary'][-1].__setitem__(1,-999999))
+        count += reject(r,'business proposal',lambda x:x['business']['dictionary'][0].__setitem__(2,3))
+        count += reject(r,'business ID linkage',lambda x:x['business'].update(sha256='0'*64))
+        count += reject(r,'review readback',lambda x:x['review'].update(attempts=2))
+        count += reject(r,'review readback',lambda x:x['review'].update(receipt='FORGED'))
+        count += reject(r,'review readback',lambda x:x['review'].update(attempts=bool(x['review']['attempts'])))
+        count += reject(r,'role or pagination',lambda x:x.update(pages=0))
+        count += reject(r,'role or pagination',lambda x:x.update(role='other'))
+        count += reject(r,'handoff outcome',lambda x:x.update(handoff='UNVERIFIED'))
+        count += reject(r,'decision counts',lambda x:x.update(counts={}))
+        count += reject(r,'wrong review focus',lambda x:x.update(focus='S0R'+str(x['records'])))
+        count += reject(r,'diagnostic type',lambda x:x.update(type='accepted'))
+        count += reject(r,'business coverage',missing_middle)
+        count += reject(r,'business codes',lambda x:x['business']['dictionary'].append(['UNUSED',0,1]))
+        count += reject(r,'unknown or unused code',lambda x:x['rowEvidence']['dictionary'].append(['UNUSED']))
+        count += reject(r,'wrong site probe',wrong_site)
         if len(r['business']['dictionary'])>1:
-            reject(r,'business proposal',lambda x:exchange(x['business']))
-            count += 1
+            count += reject(r,'business proposal',lambda x:exchange(x['business']))
         if len(r['rowEvidence']['dictionary'])>1:
-            reject(r,'decision or receipt',swap)
-            count += 1
+            count += reject(r,'decision or receipt',swap)
         if r['shift']['exceptions']:
-            reject(r,'decision or receipt',lambda x:next(t for t in x['rowEvidence']['dictionary'] if len(t)>4).__setitem__(4,'other-site'))
-            reject(r,'decision or receipt',lambda x:next(t for t in x['rowEvidence']['dictionary'] if len(t)>4).__setitem__(5,'FORGED'))
-            reject(r,'decision or receipt',lambda x:next(t for t in x['rowEvidence']['dictionary'] if len(t)>4).__setitem__(6,-1))
-            count += 3
+            count += reject(r,'decision or receipt',lambda x:next(t for t in x['rowEvidence']['dictionary'] if len(t)>4).__setitem__(4,'other-site'))
+            count += reject(r,'decision or receipt',lambda x:next(t for t in x['rowEvidence']['dictionary'] if len(t)>4).__setitem__(5,'FORGED'))
+            count += reject(r,'decision or receipt',lambda x:next(t for t in x['rowEvidence']['dictionary'] if len(t)>4).__setitem__(6,-1))
     return count
+
+
+def confirm_cli():
+    # A real retained link, checked against the bytes from the audited run.
+    shard = root/'allcases-one0.jsonl'
+    digest = hashlib.sha256(shard.read_bytes()).hexdigest()
+    retained = root/f'{shard.name}.{uuid.uuid4()}.tmp'
+    retained.hardlink_to(shard)
+    try:
+        cmd = ['node','allcases.cjs','confirm',shard.name]
+        ok = subprocess.run(cmd+[digest],cwd=root,capture_output=True,timeout=60)
+        if ok.returncode or retained.name.encode() not in ok.stderr:
+            raise AssertionError('retained link not recognized')
+        bad = subprocess.run(cmd+['0'*64],cwd=root,capture_output=True,timeout=60)
+        if not bad.returncode or b'Publication digest mismatch' not in bad.stderr or digest.encode() in bad.stderr:
+            raise AssertionError('incorrect digest handling')
+        if not retained.samefile(shard) or hashlib.sha256(shard.read_bytes()).hexdigest()!=digest:
+            raise AssertionError('confirmation changed the report')
+    finally:
+        if retained.samefile(shard):
+            retained.unlink()
 
 
 if __name__=='__main__':
     # Audit both sets before mutating their common, byte-equivalent facts.
     with contextlib.redirect_stdout(sys.stderr):
         rows = audit['audit'](root)
+    confirm_cli()
     exemplar = next(iter(rows.values()))
     assert len({r['generator'] for r in rows.values()}) == 1
     print(json.dumps(dict(revision=exemplar['revision'],tree=exemplar['tree'],

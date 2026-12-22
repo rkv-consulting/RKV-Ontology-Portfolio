@@ -12,7 +12,11 @@ function candidateRevision() {
  if(extra.status!==0)return null;
  for(const name of extra.stdout.split('\0')){
   if(!name || /^allcases-(?:one|two)[01]\.jsonl$/.test(name))continue;
-  if(readback && (name==='allcases-summary.json' || reportLink(__dirname,name)))continue;
+  if(readback && name==='allcases-summary.json')continue;
+  if(reportLink(__dirname,name)){
+   console.error('Retained report hard link:',name);
+   continue;
+  }
   return null;
  }
  const head=git('rev-parse','--verify','HEAD');
