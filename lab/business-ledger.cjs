@@ -1,0 +1,120 @@
+'use strict';
+// Supplemental synthetic operating assumptions. No external actions.
+const assert = require('node:assert/strict');
+const {createHash} = require('node:crypto');
+const {deflateSync} = require('node:zlib');
+const fs = require('node:fs');
+const path = require('node:path');
+
+// One synthetic account per order. Check the effective binding at transfer.
+function commerceBatch(orders, offset, transfer) {
+  const input = {orders:[], accounts:[], bindings:[], at:1,
+    manifest:{tenant:'demo',commitments:[],accounts:[]}};
+  const actions = new Map();
+  orders.forEach(({id,lines:[line]}, j) => {
+    if (line.reversedQty > line.coveredQty) return;
+    const n = offset+j;
+    const customer = (transfer ? 'B' : 'A')+n;
+    const units = line.qty-line.coveredQty+line.reversedQty;
+    const amount = units * [9999,10000,10001][n%3];
+    input.orders.push({tenant:'demo',id,customer,amount,state:units?'open':'completed',resource:'R1',planned:0,due:n%25});
+    input.accounts.push({tenant:'demo',customer,ticket:n%7===0});
+    input.manifest.commitments.push(id);
+    input.manifest.accounts.push(customer);
+    if (transfer) input.bindings.push({tenant:'demo',id,customer:'A'+n,revision:'V1',from:0,to:1});
+    input.bindings.push({tenant:'demo',id,customer,revision:transfer?'V2':'V1',from:1,to:2});
+  });
+  if (input.orders.length) {
+    const result = require('./order-ownership.cjs').assessOrders(input);
+    assert.equal(result.status,'READY');
+    for (const group of [...result.holds,...result.reviews]) {
+      assert.equal(group.orderIds.length,1);
+      actions.set(group.orderIds[0],group.reason ?? 'REVIEW_PROPOSAL');
+    }
+  }
+  return actions;
+}
+
+function plan(t, pages, section, actual) {
+  const stock = new Map(), calendars = new Map(), seen = new Set();
+  const dictionary = [], index = new Map(), bytes = Buffer.alloc(t.records * 2);
+  const digest = createHash('sha256');
+  let i = 0;
+  for (const page of pages) {
+    const batch = page[section];
+    const actions = batch.orders && commerceBatch(batch.orders,i,t.scenario==='owner-change');
+    for (const lot of batch.lots || []) {
+      assert(!stock.has(lot.id));
+      stock.set(lot.id, {...lot, issued: 0});
+    }
+    for (const r of batch.orders || batch.requests || batch.reservations) {
+      const [id, decision, , quantity, access] = actual[i];
+      assert.equal(id, r.id);
+      assert.equal(r.tenant, 'demo-rkv');
+      assert(!seen.has(id));
+      seen.add(id);
+      const ownerVersion = t.scenario === 'owner-change' ? 2 : 1;
+      const site = id.split('R')[0];
+      let action, value = 0;
+      if (section === 'commerce') {
+        const [line] = r.lines;
+        if (line.reversedQty > line.coveredQty) action = 'QUARANTINE';
+        else {
+          const units = line.qty - (line.coveredQty - line.reversedQty);
+          assert.equal(units, quantity);
+          value = units * [9999,10000,10001][i % 3];
+          action = actions.get(id) ?? (units ? 'ON_TIME' : 'RECONCILED');
+        }
+      } else if (section === 'fieldService') {
+        // One technician per site. Include travel in the occupied interval.
+        const start = Math.floor(i / t.sites) * 30;
+        if (decision !== 'BOOKED') action = 'NO_DISPATCH';
+        else if (i % 13 === 0) action = 'SKILL_HOLD';
+        else if (start - 5 < (calendars.get(site) ?? -Infinity)) action = 'OVERLAP';
+        else {
+          action = 'SIMULATED_VISIT';
+          value = start + 30 + 5;
+          calendars.set(site, value);
+        }
+      } else if (section === 'property') {
+        assert.equal(access, 'NOT_INFERRED');
+        const eta = (i % 3 + 1) * 30000;
+        const slack = r.dueAt - r.observedAt - eta;
+        action = r.urgent || slack < 0 ? 'ESCALATE_NO_ENTRY' : 'REQUEST_ACCESS';
+        value = slack;
+      } else {
+        const lot = stock.get(r.lotId);
+        if (!lot || lot.sku !== r.sku || lot.tenant !== r.tenant) action = 'LOT_REVIEW';
+        else if (decision !== 'RESERVED') action = 'NO_ISSUE';
+        else if (lot.quality !== 'pass' || i % 17 === 0) action = 'QUALITY_HOLD';
+        else {
+          lot.issued += r.qty;
+          assert(lot.issued <= lot.onHand);
+          action = 'SIMULATED_PICK';
+          value = lot.onHand - lot.issued;
+        }
+      }
+      // A proposal belongs to the current owner. A v1 approval never follows a transfer.
+      const key = JSON.stringify([action,value,ownerVersion]);
+      if (!index.has(key)) {
+        index.set(key,dictionary.length);
+        dictionary.push([action,value,ownerVersion]);
+      }
+      bytes.writeUInt16LE(index.get(key),2*i++);
+      digest.update(id+' '+key+'\n');
+    }
+  }
+  assert.equal(i,t.records);
+  return {dictionary,codes:deflateSync(bytes).toString('base64'),sha256:digest.digest('hex')};
+}
+
+function save(dir, evidence) {
+  const file = path.join(dir,'business.json');
+  fs.writeFileSync(file,JSON.stringify(evidence),{flag:'wx',flush:true});
+  return () => {
+    const restored = JSON.parse(fs.readFileSync(file,'utf8'));
+    assert.deepEqual(restored,evidence);
+    return restored;
+  };
+}
+module.exports = {plan,save};

@@ -36,6 +36,16 @@ def verify(r):
     ev = r['rowEvidence']
     raw = zlib.decompress(base64.b64decode(ev['codes'], validate=True))
     require(len(raw)==2*size and hashlib.sha256(raw).hexdigest()==ev['sha256'], 'row count or digest')
+    business = r['business']
+    stream = zlib.decompress(base64.b64decode(business['codes'], validate=True))
+    require(len(stream)==2*size, 'business coverage')
+    proposals = struct.unpack('<'+str(size)+'H',stream)
+    table = business['dictionary']
+    encoded = [json.dumps(v,separators=(',',':')).encode() for v in table]
+    require(len(set(encoded))==len(table) and set(proposals)==set(range(len(table))), 'business codes')
+    binding = hashlib.sha256()
+    last_visit = [-2]*sites
+    remaining = free.copy()
     codes = struct.unpack('<'+str(size)+'H',raw)
     require(set(codes)==set(range(len(ev['dictionary']))), 'unknown or unused code')
     totals = dict(REVIEWED=0,HELD=0,REAPPROVAL=0)
@@ -101,11 +111,45 @@ def verify(r):
         if ev['dictionary'][code] != expected:
             raise ValueError(f"{r['id']} row {i} decision or receipt")
         prefix = f'["S{site}R{i}",'.encode()
+        value = 0
+        if domain == 'commerce':
+            value = amount * (9999+i%3)
+            action = ('QUARANTINE' if conflict else 'RECONCILED' if not amount
+                      else 'ON_TIME' if i%25==24 else 'OPEN_TICKET' if i%7==0
+                      else 'INSUFFICIENT_BENEFIT' if value <= 30000 else 'REVIEW_PROPOSAL')
+        elif domain == 'field-service':
+            slot = i//sites
+            if decision != 'BOOKED':
+                action = 'NO_DISPATCH'
+            elif not i%13:
+                action = 'SKILL_HOLD'
+            elif slot-last_visit[site] < 2:
+                action = 'OVERLAP'
+            else:
+                last_visit[site] = slot
+                action, value = 'SIMULATED_VISIT', 35+30*slot
+        elif domain == 'property':
+            value = (-1 if conflict else 60000)-30000*(1+i%3)
+            action = 'REQUEST_ACCESS' if decision=='ROUTINE' and i%3!=2 else 'ESCALATE_NO_ENTRY'
+        elif conflict:
+            action = 'LOT_REVIEW'
+        elif decision!='RESERVED':
+            action = 'NO_ISSUE'
+        elif i%17==0:
+            action = 'QUALITY_HOLD'
+        else:
+            remaining[site] -= 1
+            action, value = 'SIMULATED_PICK', remaining[site]
+        k = proposals[i]
+        require(table[k]==[action,value,2 if scenario=='owner-change' else 1]
+                and type(table[k][1]) is int and type(table[k][2]) is int, 'business proposal')
+        binding.update(prefix[2:-2]+b' '+encoded[k]+b'\n')
         queue.append(prefix+queue_tail[code])
         if owner:
             receipts.append(prefix+receipt_tail[code])
     def digest(records):
         return hashlib.sha256(b'['+b','.join(records)+b']').hexdigest()
+    require(binding.hexdigest()==business["sha256"], "business ID linkage")
     shift = r['shift']
     require(digest(queue)==r['observed']==r['expected'], 'queue ID linkage')
     require(digest(receipts)==shift['observed']==r['shiftExpected'], 'receipt ID linkage')

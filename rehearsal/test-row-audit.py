@@ -45,7 +45,11 @@ def controls(rows):
         reject(r,lambda x:x['siteChecks'][0].__setitem__(1,'S0R999999'))
         reject(r,lambda x:x.update(observed='0'*64,expected='0'*64))
         reject(r,lambda x:x['shift'].update(observed='0'*64))
-        count += 8
+        reject(r,lambda x:x['business']['dictionary'][0].__setitem__(0,'FORGED'))
+        reject(r,lambda x:x['business']['dictionary'][-1].__setitem__(1,-999999))
+        reject(r,lambda x:x['business']['dictionary'][0].__setitem__(2,3))
+        reject(r,lambda x:x['business'].update(sha256='0'*64))
+        count += 12
         if len(r['rowEvidence']['dictionary'])>1:
             reject(r,swap)
             count += 1

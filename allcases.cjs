@@ -15,7 +15,7 @@ function candidateRevision() {
 }
 const revision=candidateRevision();
 const hash=x=>crypto.createHash('sha256').update(JSON.stringify(x)).digest('hex');
-const fingerprintFiles=['lab/row-evidence.cjs','lab/ownership.cjs','rehearsal/audit-rows.py','team/trials.cjs','lab/queue.cjs','lab/destination.cjs','lab/work-queues.cjs','lab/exception-shift.cjs','expected-shift.cjs','reference.cjs','handoff.cjs','lab/shift-capacity.cjs','lab/order-ownership.cjs','lab/lot-reservations.cjs','lab/urgent-review.cjs','lab/property-handoff.cjs'];
+const fingerprintFiles=['lab/business-ledger.cjs','lab/row-evidence.cjs','lab/ownership.cjs','rehearsal/audit-rows.py','team/trials.cjs','lab/queue.cjs','lab/destination.cjs','lab/work-queues.cjs','lab/exception-shift.cjs','expected-shift.cjs','reference.cjs','handoff.cjs','lab/shift-capacity.cjs','lab/order-ownership.cjs','lab/lot-reservations.cjs','lab/urgent-review.cjs','lab/property-handoff.cjs'];
 const tree=revision?spawnSync('git',['rev-parse','HEAD^{tree}'],{cwd:__dirname,encoding:'utf8'}).stdout.trim():null;
 if(revision)assert.match(tree,/^[a-f0-9]{40}$/);
 const generator=hash([tree,fs.readFileSync(__filename,'utf8'),...fingerprintFiles.map(p=>fs.readFileSync(path.join(__dirname,p),'utf8'))]);
@@ -70,7 +70,7 @@ function simulate(t,negative=false,dir){
   totals.forEach((r,s)=>{assert.equal(r.booked??r.reserved,load[s]);assert.equal(r.remaining,cap-load[s])})
  }
  const focus=actual.findIndex(r=>['URGENT','ACTION','SHORT','REVIEW','WAITLIST'].includes(r[1]));
- const ledger=require('./lab/exception-shift.cjs'); const expectedExceptions=require('./expected-shift.cjs')(t,independent);const shiftExpected=hash(expectedExceptions);assert.equal(ledger.prepare(dir,t,actual),expectedExceptions.length);return {actual,shiftExpected,input,expected:digest,observed,role,counts:result.counts,focus:actual[focus<0?0:focus][0],pages:pages.length};
+ const ledger=require('./lab/exception-shift.cjs'); const expectedExceptions=require('./expected-shift.cjs')(t,independent);const shiftExpected=hash(expectedExceptions);assert.equal(ledger.prepare(dir,t,actual),expectedExceptions.length);return {business:require("./lab/business-ledger.cjs").plan(t,pages,section,actual),actual,shiftExpected,input,expected:digest,observed,role,counts:result.counts,focus:actual[focus<0?0:focus][0],pages:pages.length};
 }
 function open(dir,meta,mode){
  const {t,focus,role,observed}=meta;
@@ -155,8 +155,8 @@ async function main(){
     assert.equal(row.shiftExpected,row.shift?.observed,'exception ledger mismatch');
    }
   }
-  const results=a.filter((r,i)=>r.diagnostic==='PASS'&&b[i].diagnostic==='PASS'&&r.id===b[i].id&&r.generator===generator&&b[i].generator===generator&&JSON.stringify(r.shift)===JSON.stringify(b[i].shift)&&JSON.stringify(r.rowEvidence)===JSON.stringify(b[i].rowEvidence)&&JSON.stringify(r.siteChecks)===JSON.stringify(b[i].siteChecks)&&r.handoff===b[i].handoff&&r.input===b[i].input&&r.observed===b[i].observed&&JSON.stringify(r.review)===JSON.stringify(b[i].review));
-  const summary={revision,generator,totals:Object.fromEntries(['exceptions','receipts','holds','stale'].map(k=>[k,results.reduce((s,r)=>s+r.shift[k],0)])),registered:a.length,repeatMatched:results.length,recordsPerRun:results.reduce((n,r)=>n+r.records,0),crashReadbacks:results.filter(r=>r.review.interrupted).length,staleHeld:results.filter(r=>r.review.state==='BLOCKED_STALE').length,recoveredBackups:results.filter(r=>r.review.restored).length,siteChecks:results.reduce((n,r)=>n+r.siteChecks.length,0),formalCoverage:coverage(a,revision).completed,formalBlock:'all queue exceptions checked; separate domain fixture sampled once per site; human sign-off and full acceptance pending'};
+  const results=a.filter((r,i)=>r.diagnostic==='PASS'&&b[i].diagnostic==='PASS'&&r.id===b[i].id&&r.generator===generator&&b[i].generator===generator&&JSON.stringify(r.shift)===JSON.stringify(b[i].shift)&&JSON.stringify(r.rowEvidence)===JSON.stringify(b[i].rowEvidence)&&JSON.stringify(r.siteChecks)===JSON.stringify(b[i].siteChecks)&&r.business?.sha256===b[i].business?.sha256&&r.handoff===b[i].handoff&&r.input===b[i].input&&r.observed===b[i].observed&&JSON.stringify(r.review)===JSON.stringify(b[i].review));
+  const summary={revision,generator,totals:Object.fromEntries(['exceptions','receipts','holds','stale'].map(k=>[k,results.reduce((s,r)=>s+r.shift[k],0)])),registered:a.length,repeatMatched:results.length,recordsPerRun:results.reduce((n,r)=>n+r.records,0),crashReadbacks:results.filter(r=>r.review.interrupted).length,staleHeld:results.filter(r=>r.review.state==='BLOCKED_STALE').length,recoveredBackups:results.filter(r=>r.review.restored).length,siteChecks:results.reduce((n,r)=>n+r.siteChecks.length,0),formalCoverage:coverage(a,revision).completed,formalBlock:'supplemental business proposals checked for all rows; separate domain fixture sampled once per site; human sign-off and full acceptance pending'};
   assert.equal(summary.repeatMatched,240);
   assert.equal(summary.formalCoverage,0);
   assert.equal(summary.recordsPerRun,8820000);
@@ -179,7 +179,9 @@ async function main(){
   const start=performance.now(),dir=fs.mkdtempSync(path.join(require('node:os').tmpdir(),'rkv-shift-'));
   const row={...t,revision,tree,generator,status:'BLOCKED',diagnostic:'FAIL',type:'independent-development-rehearsal'};
   try{
-   const {actual,...check}=simulate(t,false,dir);Object.assign(row,check);
+   const {actual,business,...check}=simulate(t,false,dir);
+   const readBusiness=require("./lab/business-ledger.cjs").save(dir,business);
+   Object.assign(row,check);
    const sites=new Map();
    for(const [id,decision] of actual){
     const site=id.split('R')[0];
@@ -204,6 +206,7 @@ async function main(){
    });
    assert.equal(row.shift.observed,row.shiftExpected);
    assert.equal(row.shift.receipts+row.shift.holds+row.shift.stale,row.shift.exceptions);
+   row.business=readBusiness();
    row.diagnostic='PASS';
   }catch(e){row.error=String(e).slice(0,500);console.log('Failed',t.id,row.error);fail++}
   finally{fs.rmSync(dir,{force:true,recursive:true})}
