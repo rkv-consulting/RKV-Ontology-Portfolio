@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 import subprocess
 import struct
+import sys
 import zlib
 
 ROOT = Path(__file__).resolve().parents[1]
