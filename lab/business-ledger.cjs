@@ -132,7 +132,7 @@ function plan(t, pages, section, actual) {
 function publish(file, bytes) {
   const dir = path.dirname(file);
   const temporary = file+'.'+require('node:crypto').randomUUID()+'.tmp';
-  let linked = false;
+  let linked = false, identicalRetry = false;
   try {
     fs.writeFileSync(temporary,bytes,{flag:'wx',flush:true});
     try {
@@ -143,6 +143,7 @@ function publish(file, bytes) {
       if (error.code === 'EEXIST') {
         try {
           linked = fs.lstatSync(file).isFile() && fs.readFileSync(file).equals(Buffer.from(bytes));
+          identicalRetry = linked;
         } catch (inspection) { error.inspection = inspection; }
       }
       if (!linked) {
@@ -154,7 +155,17 @@ function publish(file, bytes) {
         throw error;
       }
     }
-    fs.unlinkSync(temporary);
+    try { fs.unlinkSync(temporary); }
+    catch (cleanup) {
+      if (!identicalRetry) throw cleanup;
+      // A retry created a separate file. It cannot be retained as a report link.
+      try { fs.rmSync(temporary,{force:true}); }
+      catch (failure) {
+        cleanup.orphan = temporary;
+        cleanup.cleanupRetry = failure;
+        throw cleanup;
+      }
+    }
     const fd = fs.openSync(dir,'r');
     try { fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
   } catch (cause) {

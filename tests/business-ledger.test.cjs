@@ -126,3 +126,32 @@ test('failed conflict cleanup preserves the original file and leaves no unrelate
   assert.equal(fs.readFileSync(file,'utf8'),'first');
   assert.throws(()=>confirm(file,'0'.repeat(64)),{message:'Publication digest mismatch'});
 });
+
+test('retry cleans independent copy and double faults retain inspectable evidence', t=>{
+  const {publish,reportLink}=require('../lab/business-ledger.cjs');
+  const dir=fs.mkdtempSync(path.join(require('node:os').tmpdir(),'rkv-retry-'));
+  t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const file=path.join(dir,'allcases-one0.jsonl');
+  publish(file,'first');
+  const unlink=t.mock.method(fs,'unlinkSync',()=>{throw Error('unlink failure')});
+  publish(file,'first');
+  assert.deepEqual(fs.readdirSync(dir),[path.basename(file)]);
+  const remove=t.mock.method(fs,'rmSync',()=>{throw Error('remove failure')});
+  try {
+    for (const bytes of ['first','second']) {
+      assert.throws(()=>publish(file,bytes),error=>{
+        const retry=bytes==='first';
+        assert.equal(error.code,retry?'PUBLICATION_UNCONFIRMED':'EEXIST');
+        const detail=retry?error.cause:error;
+        assert.equal(detail.cleanupRetry.message,'remove failure');
+        assert.equal(fs.readFileSync(detail.orphan,'utf8'),bytes);
+        assert.equal(reportLink(dir,path.basename(detail.orphan)),false);
+        return true;
+      });
+    }
+    assert.equal(fs.readFileSync(file,'utf8'),'first');
+  } finally {
+    remove.mock.restore();
+    unlink.mock.restore();
+  }
+});
